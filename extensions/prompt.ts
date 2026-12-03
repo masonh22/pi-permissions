@@ -26,7 +26,7 @@ import {
 export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
 
 /** Maximum characters of formatted input shown in the approval prompt. */
-const MAX_INPUT_CHARS = 40;
+const MAX_INPUT_CHARS = 60;
 
 /** Renders input as JSON, falling back to String if it cannot be stringified. */
 function stringifyInput(input: unknown): string {
@@ -56,7 +56,7 @@ function describeInput(toolName: string, input: unknown): string {
     text = stringifyInput(input);
   }
   if (text.length > MAX_INPUT_CHARS) {
-    text = text.slice(0, MAX_INPUT_CHARS) + "\n... (truncated)";
+    text = text.slice(0, MAX_INPUT_CHARS) + "... (truncated)";
   }
   return text;
 }
