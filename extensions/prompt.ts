@@ -26,19 +26,34 @@ import {
 export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
 
 /** Maximum characters of formatted input shown in the approval prompt. */
-const MAX_INPUT_CHARS = 2000;
+const MAX_INPUT_CHARS = 40;
+
+/** Renders input as JSON, falling back to String if it cannot be stringified. */
+function stringifyInput(input: unknown): string {
+  try {
+    return JSON.stringify(input, null, 2);
+  } catch {
+    return String(input);
+  }
+}
 
 /** Returns a human-readable summary of the tool input, for the approval prompt. */
-function describeInput(input: unknown): string {
+function describeInput(toolName: string, input: unknown): string {
   let text: string;
   if (input === undefined || input === null) {
     text = "(no arguments)";
-  } else {
-    try {
-      text = JSON.stringify(input, null, 2);
-    } catch {
-      text = String(input);
+  } else if (typeof input === "object") {
+    const fields = input as Record<string, unknown>;
+    if (toolName === "edit") {
+      text = typeof fields.path === "string" ? fields.path : stringifyInput(fields);
+    } else if (Object.keys(fields).length === 1) {
+      const [value] = Object.values(fields);
+      text = typeof value === "string" ? value : stringifyInput(fields);
+    } else {
+      text = stringifyInput(fields);
     }
+  } else {
+    text = stringifyInput(input);
   }
   if (text.length > MAX_INPUT_CHARS) {
     text = text.slice(0, MAX_INPUT_CHARS) + "\n... (truncated)";
@@ -93,7 +108,7 @@ export async function promptApproval(
   toolName: string,
   input: unknown,
 ): Promise<Approval> {
-  const inputDescription = describeInput(input);
+  const inputDescription = describeInput(toolName, input);
 
   if (ctx.mode !== "tui") {
     // Fallback for other UI modes: plain select dialog, no reason field.
