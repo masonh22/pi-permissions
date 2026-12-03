@@ -25,6 +25,27 @@ import {
 
 export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
 
+/** Maximum characters of formatted input shown in the approval prompt. */
+const MAX_INPUT_CHARS = 2000;
+
+/** Returns a human-readable summary of the tool input, for the approval prompt. */
+function describeInput(input: unknown): string {
+  let text: string;
+  if (input === undefined || input === null) {
+    text = "(no arguments)";
+  } else {
+    try {
+      text = JSON.stringify(input, null, 2);
+    } catch {
+      text = String(input);
+    }
+  }
+  if (text.length > MAX_INPUT_CHARS) {
+    text = text.slice(0, MAX_INPUT_CHARS) + "\n... (truncated)";
+  }
+  return text;
+}
+
 /** One selectable option in the dialog. */
 interface PermissionOption {
   label: string;
@@ -65,13 +86,15 @@ function wrappedWithPrefix(lines: string[], prefix: string, text: string, width:
 /**
  * Ask the user to approve or deny a tool call.
  * toolName: name of the tool being called.
- * inputDescription: pre-formatted, multi-line summary of the tool input.
+ * input: the tool arguments as given by the model (not yet validated).
  */
 export async function promptApproval(
   ctx: ExtensionContext,
   toolName: string,
-  inputDescription: string,
+  input: unknown,
 ): Promise<Approval> {
+  const inputDescription = describeInput(input);
+
   if (ctx.mode !== "tui") {
     // Fallback for other UI modes: plain select dialog, no reason field.
     const choice = await ctx.ui.select(`Allow ${toolName}?\n\n${inputDescription}`, [

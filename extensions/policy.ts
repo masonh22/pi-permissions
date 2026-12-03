@@ -366,24 +366,3 @@ export function resolveMode(
     wildcards: [...ownWildcards, ...base.wildcards],
   };
 }
-
-/** Maximum characters of formatted input shown in the approval prompt. */
-const MAX_INPUT_CHARS = 2000;
-
-/** Returns a human-readable summary of the tool input, for the approval prompt. */
-export function describeInput(input: unknown): string {
-  let text: string;
-  if (input === undefined || input === null) {
-    text = "(no arguments)";
-  } else {
-    try {
-      text = JSON.stringify(input, null, 2);
-    } catch {
-      text = String(input);
-    }
-  }
-  if (text.length > MAX_INPUT_CHARS) {
-    text = text.slice(0, MAX_INPUT_CHARS) + "\n... (truncated)";
-  }
-  return text;
-}

@@ -47,7 +47,6 @@ import { Box, Container, SettingsList, Text, type SettingItem } from "@earendil-
 import { getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_CONFIG, loadPermissionsConfig } from "./config.ts";
 import {
-  describeInput,
   evaluate,
   evaluateGroup,
   GROUP_LEVELS,
@@ -440,7 +439,7 @@ export default function permissionsExtension(pi: ExtensionAPI) {
       return denyCall(event, policy, "no-ui");
     }
 
-    const approval = await promptApproval(ctx, event.toolName, describeInput(event.input));
+    const approval = await promptApproval(ctx, event.toolName, event.input);
 
     if (approval.action === "allow") {
       return undefined;
