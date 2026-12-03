@@ -26,37 +26,78 @@ import {
 export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
 
 /** Maximum characters of formatted input shown in the approval prompt. */
-const MAX_INPUT_CHARS = 60;
+const MAX_INPUT_CHARS = 100;
 
-/** Renders input as JSON, falling back to String if it cannot be stringified. */
-function stringifyInput(input: unknown): string {
+/** Tools whose approval prompt shows only the tool name. */
+const NO_INPUT_TOOLS = new Set(["codemode"]);
+
+/** Maps a tool name to the argument shown in its approval prompt. */
+const TOOL_INPUT_FIELDS: Record<string, string> = {
+  bash: "command",
+  edit: "path",
+  read: "path",
+  write: "path",
+};
+
+/** Renders one argument value the way pi's collapsed tool-call preview does. */
+function encodeValue(value: unknown): string {
+  let encoded: string;
   try {
-    return JSON.stringify(input, null, 2);
+    encoded = JSON.stringify(value) ?? String(value);
   } catch {
-    return String(input);
+    encoded = String(value);
   }
+  return encoded;
 }
 
-/** Returns a human-readable summary of the tool input, for the approval prompt. */
-function describeInput(toolName: string, input: unknown): string {
-  let text: string;
-  if (input === undefined || input === null) {
-    text = "(no arguments)";
-  } else if (typeof input === "object") {
-    const fields = input as Record<string, unknown>;
-    if (toolName === "edit") {
-      text = typeof fields.path === "string" ? fields.path : stringifyInput(fields);
-    } else if (Object.keys(fields).length === 1) {
-      const [value] = Object.values(fields);
-      text = typeof value === "string" ? value : stringifyInput(fields);
-    } else {
-      text = stringifyInput(fields);
-    }
+/** Formats arguments as key=value pairs joined by spaces, like pi's tool-call preview. */
+function formatArgs(input: unknown): string {
+  let entries: [string, unknown][];
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    entries = Object.entries(input);
   } else {
-    text = stringifyInput(input);
+    entries = [["args", input]];
+  }
+  if (entries.length === 0) {
+    return "";
+  }
+  const pairs = entries.map(([key, value]) => `${key}=${encodeValue(value)}`);
+  return pairs.join(" ");
+}
+
+/** Returns the tool's primary argument, or undefined when it is absent or not a string. */
+function primaryArg(toolName: string, input: unknown): string | undefined {
+  const primary = TOOL_INPUT_FIELDS[toolName];
+  if (primary === undefined || typeof input !== "object" || input === null) {
+    return undefined;
+  }
+  const value = (input as Record<string, unknown>)[primary];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  return value;
+}
+
+/** Returns a summary of the tool input, or null to render no input lines. */
+function describeInput(toolName: string, input: unknown): string | null {
+  if (NO_INPUT_TOOLS.has(toolName)) {
+    return null;
+  }
+  if (input === undefined || input === null) {
+    return "(no arguments)";
+  }
+  const primary = primaryArg(toolName, input);
+  let text: string;
+  if (primary !== undefined) {
+    text = primary;
+  } else {
+    text = formatArgs(input);
+  }
+  if (text === "") {
+    return "(no arguments)";
   }
   if (text.length > MAX_INPUT_CHARS) {
-    text = text.slice(0, MAX_INPUT_CHARS) + "... (truncated)";
+    text = text.slice(0, MAX_INPUT_CHARS - 3) + "...";
   }
   return text;
 }
@@ -112,7 +153,11 @@ export async function promptApproval(
 
   if (ctx.mode !== "tui") {
     // Fallback for other UI modes: plain select dialog, no reason field.
-    const choice = await ctx.ui.select(`Allow ${toolName}?\n\n${inputDescription}`, [
+    let message = `Allow ${toolName}?`;
+    if (inputDescription !== null) {
+      message += `\n\n${inputDescription}`;
+    }
+    const choice = await ctx.ui.select(message, [
       "Allow",
       "Deny",
     ]);
@@ -120,7 +165,10 @@ export async function promptApproval(
   }
 
   const result = await ctx.ui.custom<Approval | null>((tui, theme, keybindings, done) => {
-    const titleLines = [`Allow ${toolName}?`, ...inputDescription.split("\n")];
+    const titleLines = [`Allow ${toolName}?`];
+    if (inputDescription !== null) {
+      titleLines.push(...inputDescription.split("\n"));
+    }
     let optionIndex = 0;
     let editMode = false;
     let cachedLines: string[] | undefined;
