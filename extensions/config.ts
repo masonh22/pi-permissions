@@ -107,9 +107,11 @@ const READONLY_BASH_ARGS: ArgPolicy[] = [
  * that ship with stock pi, classified:
  * - read: read, grep, find, ls, tool_search (no side effects).
  * - write: inherits read, adds write and edit.
- * - neither: bash and powershell run arbitrary commands, and codemode
- *   runs scripts that call other tools, so they stay at "ask"; bash
- *   gets arg-level allows for read-only commands only.
+ * - neither: bash and powershell run arbitrary commands, so they stay
+ *   at "ask"; bash gets arg-level allows for read-only commands only.
+ * - codemode is allowed outright: every tool call a script makes goes
+ *   through the same tool_call pipeline as model-issued calls, so each
+ *   nested call is gated individually and nothing bypasses the policy.
  */
 const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
   read: {
@@ -122,7 +124,7 @@ const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
       tool_search: { policy: "allow" },
       bash: { policy: "ask", args: READONLY_BASH_ARGS },
       powershell: { policy: "ask" },
-      codemode: { policy: "ask" },
+      codemode: { policy: "allow" },
     },
   },
   write: {

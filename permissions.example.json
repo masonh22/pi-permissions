@@ -50,7 +50,7 @@
         },
 
         "powershell": { "policy": "ask" },
-        "codemode": { "policy": "ask" }
+        "codemode": { "policy": "allow" }
       }
     },
 
@@ -72,16 +72,78 @@
     "notion": {
       "description": "Notion workspace",
       "tools": ["mcp__notion__*"],
-      "read": ["mcp__notion__search", "mcp__notion__fetch", "mcp__notion__get_*"],
-      "write": ["mcp__notion__create_*", "mcp__notion__update_*", "mcp__notion__archive_*"],
+      "read": [
+        "mcp__notion__notion_*search*",
+        "mcp__notion__notion_fetch",
+        "mcp__notion__notion_get_*",
+        "mcp__notion__notion_list_*",
+        "mcp__notion__notion_query_*",
+        "mcp__notion__notion_read_*",
+        "mcp__notion__notion_view_*",
+        "mcp__notion__notion_download_*",
+        "mcp__notion__notion_wait_session",
+        "mcp__notion__notion_calendar_list_*"
+      ],
+      "write": [
+        "mcp__notion__notion_create_*",
+        "mcp__notion__notion_update_*",
+        "mcp__notion__notion_delete_*",
+        "mcp__notion__notion_move_*",
+        "mcp__notion__notion_duplicate_*",
+        "mcp__notion__notion_restore_*",
+        "mcp__notion__notion_set_*",
+        "mcp__notion__notion_resolve_*",
+        "mcp__notion__notion_convert_*",
+        "mcp__notion__notion_upload_*",
+        "mcp__notion__notion_link_*",
+        "mcp__notion__notion_spawn_*",
+        "mcp__notion__notion_stop_*",
+        "mcp__notion__notion_send_*",
+        "mcp__notion__notion_calendar_create_events",
+        "mcp__notion__notion_calendar_update_events",
+        "mcp__notion__notion_calendar_cancel_events"
+      ],
       "default": "read"
     },
 
     "slack": {
       "description": "Slack messaging",
       "tools": ["mcp__slack__*"],
-      "read": ["mcp__slack__conversations_*", "mcp__slack__users_list", "mcp__slack__search"],
-      "write": ["mcp__slack__chat_postMessage"],
+      "read": [
+        "mcp__slack__slack_read_*",
+        "mcp__slack__slack_search_*",
+        "mcp__slack__slack_list_*",
+        "mcp__slack__slack_get_*"
+      ],
+      "write": [
+        "mcp__slack__slack_send_*",
+        "mcp__slack__slack_schedule_*",
+        "mcp__slack__slack_add_*",
+        "mcp__slack__slack_create_*",
+        "mcp__slack__slack_update_*",
+        "mcp__slack__slack_complete_file_upload"
+      ],
+      "default": "ask"
+    },
+
+    "atlassian": {
+      "description": "Atlassian (Jira, Confluence, Bitbucket)",
+      "tools": ["mcp__atlassian__*"],
+      "read": [
+        "mcp__atlassian__get*",
+        "mcp__atlassian__atlassianUserInfo",
+        "mcp__atlassian__list*",
+        "mcp__atlassian__search*",
+        "mcp__atlassian__discover",
+        "mcp__atlassian__executeRead"
+      ],
+      "write": [
+        "mcp__atlassian__create*",
+        "mcp__atlassian__edit*",
+        "mcp__atlassian__addOrEdit*",
+        "mcp__atlassian__transition*",
+        "mcp__atlassian__executeWrite"
+      ],
       "default": "ask"
     }
   }
