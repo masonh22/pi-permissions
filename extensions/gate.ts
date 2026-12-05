@@ -1,0 +1,180 @@
+/**
+ * Gate tool calls through the policy: evaluate split calls, apply guards,
+ * and run the deny and ask steps in order.
+ */
+
+import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { Audit, AuditSource, BlockResult } from "./audit.ts";
+import { splitBashCall } from "./bash.ts";
+import { promptApproval, type ApprovalRequest } from "./prompt.ts";
+import {
+  decideCall,
+  evaluate,
+  evaluateGuards,
+  resolveCallPolicy,
+  type GatedCall,
+  type GroupLevel,
+  type GroupsConfig,
+  type PolicyConfig,
+  type PolicyDecision,
+  type SplitResult,
+  type Splitter,
+  type ToolCall,
+} from "./policy.ts";
+import { summarizeCommand } from "./tool-input.ts";
+
+/** Splitters for tools whose one call runs several calls. */
+const SPLITTERS: Record<string, Splitter> = { bash: splitBashCall };
+
+export interface GateDependencies {
+  mode: PolicyConfig;
+  groups: GroupsConfig;
+  activeMode: string;
+  groupLevels: Record<string, GroupLevel>;
+  audit: Audit;
+}
+
+function denyCall(
+  event: ToolCallEvent,
+  gated: GatedCall,
+  source: AuditSource,
+  deps: GateDependencies,
+  reason?: string,
+): BlockResult {
+  return deps.audit.denyCall(event, gated, source, deps.activeMode, reason);
+}
+
+function approvalRequest(event: ToolCallEvent, call: ToolCall): ApprovalRequest {
+  const subject = call.subject;
+  const parentSubject = call.parentSubject;
+  if (subject === undefined || parentSubject === undefined) {
+    return { toolName: event.toolName, input: call.input };
+  }
+  return {
+    toolName: event.toolName,
+    input: call.input,
+    title: `Allow \`${summarizeCommand(subject)}\`?`,
+    showInput: false,
+    note: `From \`${summarizeCommand(parentSubject)}\``,
+  };
+}
+
+function denyFirst(
+  event: ToolCallEvent,
+  calls: GatedCall[],
+  deps: GateDependencies,
+): BlockResult | undefined {
+  const denied = calls.filter((gated) => gated.policy.decision === "deny");
+  if (denied.length === 0) {
+    return undefined;
+  }
+  const rejected = denied.find((gated) => gated.call.subject !== undefined) ?? denied[0];
+  return denyCall(event, rejected, "policy", deps);
+}
+
+async function promptAsks(
+  event: ToolCallEvent,
+  calls: GatedCall[],
+  ctx: ExtensionContext,
+  deps: GateDependencies,
+): Promise<BlockResult | undefined> {
+  for (const gated of calls) {
+    if (gated.policy.decision !== "ask") {
+      continue;
+    }
+    if (!ctx.hasUI) {
+      return denyCall(event, gated, "no-ui", deps);
+    }
+    const approval = await promptApproval(ctx, approvalRequest(event, gated.call));
+    if (approval.action === "deny") {
+      return denyCall(event, gated, "user", deps, approval.reason);
+    }
+  }
+  return undefined;
+}
+
+async function gateCalls(
+  event: ToolCallEvent,
+  calls: GatedCall[],
+  ctx: ExtensionContext,
+  deps: GateDependencies,
+): Promise<BlockResult | undefined> {
+  const denied = denyFirst(event, calls, deps);
+  if (denied !== undefined) {
+    return denied;
+  }
+  return promptAsks(event, calls, ctx, deps);
+}
+
+function evaluateCall(call: ToolCall, deps: GateDependencies): GatedCall {
+  if (call.checkDenial !== undefined) {
+    return {
+      call,
+      policy: { decision: "deny", rule: `check: ${call.checkDenial}` },
+    };
+  }
+  return { call, policy: decideCall(call, deps.mode, deps.groups, deps.groupLevels) };
+}
+
+/** A guard ask suppresses child asks; child denies still block the call. */
+async function gateSplitCall(
+  event: ToolCallEvent,
+  call: ToolCall,
+  split: SplitResult,
+  ctx: ExtensionContext,
+  deps: GateDependencies,
+): Promise<BlockResult | undefined> {
+  const resolved = resolveCallPolicy(
+    call.toolName,
+    deps.mode,
+    deps.groups,
+    deps.groupLevels,
+  );
+  const guardDecision = evaluateGuards(call.input, resolved);
+  const guard: GatedCall | undefined =
+    guardDecision === undefined ? undefined : { call, policy: guardDecision };
+  const whole = (): GatedCall => guard ?? { call, policy: evaluate(call.input, resolved) };
+
+  if (split.incomplete !== undefined) {
+    const wholeCall = whole();
+    const policy: PolicyDecision =
+      wholeCall.policy.decision === "deny"
+        ? wholeCall.policy
+        : { decision: "ask", rule: `${wholeCall.policy.rule} (${split.incomplete})` };
+    return gateCalls(event, [{ call, policy }], ctx, deps);
+  }
+
+  if (split.calls.length === 0) {
+    // The input holds no call: an empty command or only comments.
+    return gateCalls(event, [whole()], ctx, deps);
+  }
+
+  const children = split.calls.map((child) => evaluateCall(child, deps));
+  const denied = denyFirst(event, guard === undefined ? children : [guard, ...children], deps);
+  if (denied !== undefined) {
+    return denied;
+  }
+  if (guard?.policy.decision === "ask") {
+    return promptAsks(event, [guard], ctx, deps);
+  }
+  return promptAsks(event, children, ctx, deps);
+}
+
+/** Returns a block result when the call is denied; undefined lets it run. */
+export async function gateToolCall(
+  event: ToolCallEvent,
+  ctx: ExtensionContext,
+  deps: GateDependencies,
+): Promise<BlockResult | undefined> {
+  const call: ToolCall = { toolName: event.toolName, input: event.input };
+  const splitter = SPLITTERS[event.toolName];
+  if (splitter === undefined) {
+    return gateCalls(event, [evaluateCall(call, deps)], ctx, deps);
+  }
+
+  const split = splitter(call);
+  if (split === undefined) {
+    return gateCalls(event, [evaluateCall(call, deps)], ctx, deps);
+  }
+  return gateSplitCall(event, call, split, ctx, deps);
+}

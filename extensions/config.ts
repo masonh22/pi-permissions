@@ -1,147 +1,31 @@
 /**
- * Config loading for the permissions extension.
- *
- * Config file: <agent-dir>/permissions.json
- * (<agent-dir> comes from pi's getAgentDir(): $PI_CODING_AGENT_DIR with
- * tilde expansion, or ~/.config/pi/agent when unset.)
- *
- * The file defines a "modes" object keyed by mode name. Each mode
- * has an optional "base" (another mode it inherits from), a
- * "default" decision, per-tool rules, and a "hidden" flag that keeps
- * it out of the shift+tab cycle (reachable only via "/permissions
- * <name>"). A mode starts from its base's resolved policy; its own
- * "default" and tool entries replace the base's. The active mode
- * starts at the top-level "mode" name, or the first defined mode,
- * and is cycled in index.ts.
- *
- * A "groups" object defines named tool groups (typically MCP
- * servers); see policy.ts for patterns, levels, and evaluation
- * order. Groups claim tools before the active mode sees them, and
- * are switched in index.ts.
- *
- * A missing file is not an error: the DEFAULT_CONFIG applies (built-in
- * "read" and "write" modes). Invalid parts of the file are reported as
- * errors and dropped; everything else still applies. If the file is
- * missing or unreadable, cannot be parsed as JSON, or defines no
- * usable modes, the default config applies.
- *
- * See permissions.example.json next to this file for a documented example.
+ * Config loading and validation for <agent-dir>/permissions.json.
+ * See README.md for the file format. A missing or invalid file falls back
+ * to the built-in modes in defaults.ts.
  */
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { DEFAULT_CONFIG } from "./defaults.ts";
 import {
+  EMPTY_GROUPS,
   GROUP_LEVELS,
+  buildModesConfig,
   isGroupLevel,
-  resolveMode,
   toolPatternRegex,
   type ArgPolicy,
   type Decision,
   type GroupDefinition,
   type GroupsConfig,
+  type GuardPolicy,
   type ModeDefinition,
-  type ModesConfig,
   type PermissionsConfig,
-  type PolicyConfig,
   type ToolPattern,
   type ToolPolicy,
 } from "./policy.ts";
 
 const DECISIONS: readonly Decision[] = ["allow", "ask", "deny"];
-
-/** Groups used when the config defines none. */
-const EMPTY_GROUPS: GroupsConfig = { order: [], definitions: {} };
-
-function bashArg(policy: Decision, regex: RegExp): ArgPolicy {
-  return { path: "command", regex, policy };
-}
-
-/** Arg rules for bash in the default modes. Denies come first and
- * ask rules second: arg rules are first-match-wins, so a dangerous
- * token anywhere in the command line must outrank the allows below,
- * and the guards (chaining, substitution, redirection, network) keep
- * every allow rule read-only even though its anchor only checks the
- * leading command.
- */
-const READONLY_BASH_ARGS: ArgPolicy[] = [
-  bashArg("deny", /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)/),
-  bashArg("deny", /\b(mkfs\w*|dd\s+if=)/),
-  bashArg("deny", /(>|>>).*\.env\b/),
-
-  bashArg("ask", /\bsudo\b/),
-  bashArg("ask", /(&&|\|\||;)/),
-  bashArg("ask", /(\$\(|`)/),
-  bashArg("ask", /(^|[|;&]\s*)(curl|wget|nc|ncat|socat|ssh|scp|sftp|rsync|telnet|ftp)\b/),
-  bashArg("ask", /(>>?)\s*(?!(&|\/dev\/(null|tty)))\S/),
-
-  bashArg("allow", /^(grep|egrep|fgrep)\b/),
-  // The guard stops at the first ;, | or &, so it only checks find's
-  // own arguments.
-  bashArg("allow", /^find\b(?![^;|&]*\s(-delete|-exec\w*|-ok\w*|-fprint\w*))/),
-  bashArg("allow", /^(ls|ll|dir|tree|exa|eza)\b/),
-  bashArg("allow", /^(cat|head|tail|less|more|bat|nl)\b/),
-  bashArg("allow", /^(sort|uniq|cut|tr|column|tac|rev)\b/),
-  bashArg("allow", /^(basename|dirname|realpath|readlink|which|whereis|type)\b/),
-  bashArg("allow", /^(file|stat|wc|du|df|pwd)\b/),
-  bashArg("allow", /^(whoami|id|uname|hostname|date|uptime)\b/),
-  bashArg("allow", /^(diff|cmp|md5sum|sha1sum|sha256sum|shasum)\b/),
-  bashArg("allow", /^jq\b/),
-  bashArg("allow", /^sed\b(?![^;|&]*\s(-i|--in-place)\b)/),
-  bashArg("allow", /^awk\b/),
-  bashArg("allow", /^yq\b(?![^;|&]*\s(-i|--inplace)\b)/),
-  bashArg("allow", /^git( -C \S+)? (status|diff|log|show|blame|rev-parse|describe|shortlog|reflog|ls-files|ls-remote|grep|stash list|worktree list|submodule status)\b/),
-  // branch, tag, and remote mutate when given a name; allow only the
-  // listing forms. A single-key "git config <key>" reads, two args set.
-  bashArg("allow", /^git( -C \S+)? branch(?=$|\s+(-a|-r|-v|-vv|-l|--list|--show-current)\b)/),
-  bashArg("allow", /^git( -C \S+)? tag(?=$|\s+(-l|-n\d*|--list)\b)/),
-  bashArg("allow", /^git( -C \S+)? remote(?=$|\s+(-v|--verbose|show)\b)/),
-  bashArg("allow", /^git( -C \S+)? config\s+(--get|--get-all|--get-regexp|--list|-l)\b/),
-  bashArg("allow", /^git( -C \S+)? config\s+[\w.-]+$/),
-  bashArg("allow", /^kubectl (get|describe|logs|top|version|api-resources|api-versions)\b/),
-  bashArg("allow", /^(docker|podman) (ps|images|inspect|logs|version|stats)\b/),
-];
-
-/**
- * Modes used when the config file is missing or unusable. The tools
- * that ship with stock pi, classified:
- * - read: read, grep, find, ls, tool_search (no side effects).
- * - write: inherits read, adds write and edit.
- * - neither: bash and powershell run arbitrary commands, so they stay
- *   at "ask"; bash gets arg-level allows for read-only commands only.
- * - codemode is allowed outright: every tool call a script makes goes
- *   through the same tool_call pipeline as model-issued calls, so each
- *   nested call is gated individually and nothing bypasses the policy.
- */
-const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
-  read: {
-    default: "ask",
-    tools: {
-      read: { policy: "allow" },
-      grep: { policy: "allow" },
-      find: { policy: "allow" },
-      ls: { policy: "allow" },
-      tool_search: { policy: "allow" },
-      bash: { policy: "ask", args: READONLY_BASH_ARGS },
-      powershell: { policy: "ask" },
-      codemode: { policy: "allow" },
-    },
-  },
-  write: {
-    base: "read",
-    tools: {
-      write: { policy: "allow" },
-      edit: { policy: "allow" },
-    },
-  },
-};
-
-function defaultModeConfig(): { mode: string; modes: ModesConfig } {
-  return buildModesConfig(DEFAULT_MODE_DEFINITIONS, "read", []);
-}
-
-/** Used when the config file is missing or too broken to parse. */
-export const DEFAULT_CONFIG: PermissionsConfig = { ...defaultModeConfig(), groups: EMPTY_GROUPS };
 
 export function permissionsConfigPath(): string {
   return path.join(getAgentDir(), "permissions.json");
@@ -155,6 +39,19 @@ function parseDecision(value: unknown, errors: string[], where: string): Decisio
   return undefined;
 }
 
+function parseRegex(value: unknown, errors: string[], where: string): RegExp | undefined {
+  if (typeof value !== "string" || value === "") {
+    errors.push(`${where}: "regex" must be a non-empty string`);
+    return undefined;
+  }
+  try {
+    return new RegExp(value);
+  } catch (err) {
+    errors.push(`${where}: invalid regex (${err instanceof Error ? err.message : String(err)})`);
+    return undefined;
+  }
+}
+
 function parseArgPolicy(value: unknown, errors: string[], where: string): ArgPolicy | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     errors.push(`${where}: must be an object`);
@@ -166,22 +63,103 @@ function parseArgPolicy(value: unknown, errors: string[], where: string): ArgPol
     errors.push(`${where}: "path" must be a string (use "" to match the whole input)`);
     return undefined;
   }
-  if (typeof entry.regex !== "string" || entry.regex === "") {
-    errors.push(`${where}: "regex" must be a non-empty string`);
-    return undefined;
-  }
-  let regex: RegExp;
-  try {
-    regex = new RegExp(entry.regex);
-  } catch (err) {
-    errors.push(`${where}: invalid regex (${err instanceof Error ? err.message : String(err)})`);
-    return undefined;
-  }
+  const regex = parseRegex(entry.regex, errors, where);
   const policy = parseDecision(entry.policy, errors, where);
-  if (!policy) {
+  if (regex === undefined || policy === undefined) {
     return undefined;
   }
   return { path: entry.path, regex, policy };
+}
+
+function parseList<T>(
+  value: unknown,
+  errors: string[],
+  where: string,
+  parse: (value: unknown, errors: string[], where: string) => T | undefined,
+): T[] | undefined {
+  if (!Array.isArray(value)) {
+    errors.push(`${where}: must be an array`);
+    return undefined;
+  }
+  const parsed: T[] = [];
+  value.forEach((item, i) => {
+    const match = parse(item, errors, `${where}[${i}]`);
+    if (match !== undefined) {
+      parsed.push(match);
+    }
+  });
+  return parsed;
+}
+
+function parseArgList(value: unknown, errors: string[], where: string): ArgPolicy[] | undefined {
+  return parseList(value, errors, where, parseArgPolicy);
+}
+
+function parseGuardPolicy(
+  value: unknown,
+  errors: string[],
+  where: string,
+): GuardPolicy | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    errors.push(`${where}: must be an object`);
+    return undefined;
+  }
+  const entry = value as Record<string, unknown>;
+
+  let path = "";
+  let pathValid = true;
+  if (entry.path !== undefined) {
+    if (typeof entry.path !== "string") {
+      errors.push(`${where}: "path" must be a string (use "" to match the whole input)`);
+      pathValid = false;
+    } else {
+      path = entry.path;
+    }
+  }
+
+  const regex = parseRegex(entry.regex, errors, where);
+  const policy = parseDecision(entry.policy, errors, where);
+  if (!pathValid || regex === undefined || policy === undefined) {
+    return undefined;
+  }
+  if (policy === "allow") {
+    errors.push(`${where}: guards can only use "deny" or "ask"`);
+    return undefined;
+  }
+  return { path, regex, policy };
+}
+
+function parseGuardList(value: unknown, errors: string[], where: string): GuardPolicy[] | undefined {
+  return parseList(value, errors, where, parseGuardPolicy);
+}
+
+interface ParsedRules {
+  args?: ArgPolicy[];
+  guards?: GuardPolicy[];
+}
+
+/** Parse the rule lists a tool entry or group can carry. */
+function parseRuleSets(entry: Record<string, unknown>, errors: string[], where: string): ParsedRules {
+  if (entry.wholeLine !== undefined) {
+    errors.push(`${where}: use "guards" instead of "wholeLine"`);
+  }
+
+  const args: ArgPolicy[] = [];
+  if (entry.args !== undefined) {
+    const parsed = parseArgList(entry.args, errors, `${where}.args`);
+    if (parsed) {
+      args.push(...parsed);
+    }
+  }
+  let guards: GuardPolicy[] | undefined;
+  if (entry.guards !== undefined) {
+    guards = parseGuardList(entry.guards, errors, `${where}.guards`);
+  }
+
+  return {
+    ...(args.length > 0 ? { args } : {}),
+    ...(guards === undefined ? {} : { guards }),
+  };
 }
 
 function parseToolPolicy(
@@ -198,28 +176,14 @@ function parseToolPolicy(
   const entry = value as Record<string, unknown>;
   const policy = parseDecision(entry.policy, errors, where);
 
-  // Args are parsed even when the policy is invalid, so the user gets
+  // Rules are parsed even when the policy is invalid, so the user gets
   // all errors in one pass.
-  let args: ArgPolicy[] | undefined;
-  if (entry.args !== undefined) {
-    if (!Array.isArray(entry.args)) {
-      errors.push(`${where}: "args" must be an array`);
-    } else {
-      const parsed: ArgPolicy[] = [];
-      entry.args.forEach((arg, i) => {
-        const match = parseArgPolicy(arg, errors, `${where}.args[${i}]`);
-        if (match) {
-          parsed.push(match);
-        }
-      });
-      args = parsed;
-    }
-  }
+  const rules = parseRuleSets(entry, errors, where);
 
   if (!policy) {
     return undefined;
   }
-  return { policy, ...(args ? { args } : {}) };
+  return { policy, ...rules };
 }
 
 function parseToolPatterns(value: unknown, errors: string[], where: string): ToolPattern[] | undefined {
@@ -291,6 +255,8 @@ function parseGroupDefinition(name: string, value: unknown, errors: string[]): G
       definition.default = entry.default;
     }
   }
+
+  Object.assign(definition, parseRuleSets(entry, errors, where));
   return definition;
 }
 
@@ -360,48 +326,6 @@ function parseModeDefinition(name: string, value: unknown, errors: string[]): Mo
   return definition;
 }
 
-/**
- * Resolve every mode against its base chain and pick the initial mode.
- * Modes that fail to resolve are dropped with an error; modes that
- * inherit from a dropped mode fail in turn (their base is unknown). If
- * nothing survives, the built-in modes apply.
- */
-function buildModesConfig(
-  definitions: Record<string, ModeDefinition>,
-  mode: string | undefined,
-  errors: string[],
-): { mode: string; modes: ModesConfig } {
-  const order = Object.keys(definitions);
-  const resolved: Record<string, PolicyConfig> = {};
-  for (const name of order) {
-    try {
-      resolved[name] = resolveMode(definitions, name);
-    } catch (err) {
-      errors.push(`permissions.json: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  const valid = order.filter((name) => resolved[name] !== undefined);
-  if (valid.length === 0) {
-    errors.push("permissions.json: no usable modes; using built-in modes");
-    return defaultModeConfig();
-  }
-
-  // Hidden modes stay reachable by name; they just never appear in
-  // the shift+tab rotation.
-  const cycle = valid.filter((name) => definitions[name].hidden !== true);
-
-  let start = valid[0];
-  if (mode !== undefined) {
-    if (resolved[mode] !== undefined) {
-      start = mode;
-    } else {
-      errors.push(`permissions.json: "mode" is not a defined mode (${mode}); using "${start}"`);
-    }
-  }
-  return { mode: start, modes: { order: valid, cycle, resolved } };
-}
-
 export function loadPermissionsConfig(): { config: PermissionsConfig; errors: string[] } {
   const file = permissionsConfigPath();
 
@@ -459,5 +383,8 @@ export function loadPermissionsConfig(): { config: PermissionsConfig; errors: st
     }
   }
   const modeConfig = buildModesConfig(definitions, mode, errors);
+  if (modeConfig === undefined) {
+    return { config: { ...DEFAULT_CONFIG, groups }, errors };
+  }
   return { config: { ...modeConfig, groups }, errors };
 }

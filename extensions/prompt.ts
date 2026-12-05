@@ -1,18 +1,6 @@
 /**
- * Approval prompt UI for the permissions extension.
- *
- * TUI mode renders a custom dialog:
- * - Number keys (1-9) select and submit the matching option directly.
- * - Select up/down keys move between options.
- * - Enter submits the highlighted option.
- * - With "Deny" highlighted, typing a non-digit starts an inline reason;
- *   Enter denies with that reason (an empty reason falls back to the
- *   default message).
- * - Esc while typing goes back to the options.
- * - Esc at the options level denies with the default reason (fail closed).
- *
- * Non-TUI modes with a UI (e.g. RPC) fall back to a plain Allow/Deny
- * select dialog with no reason field.
+ * Approval prompt for a tool call. TUI mode renders a custom Allow/Deny
+ * dialog with an optional denial reason; other UI modes use a plain select.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -22,85 +10,9 @@ import {
   wrapTextWithAnsi,
   type EditorTheme,
 } from "@earendil-works/pi-tui";
+import { describeInput } from "./tool-input.ts";
 
 export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
-
-/** Maximum characters of formatted input shown in the approval prompt. */
-const MAX_INPUT_CHARS = 100;
-
-/** Tools whose approval prompt shows only the tool name. */
-const NO_INPUT_TOOLS = new Set(["codemode"]);
-
-/** Maps a tool name to the argument shown in its approval prompt. */
-const TOOL_INPUT_FIELDS: Record<string, string> = {
-  bash: "command",
-  edit: "path",
-  read: "path",
-  write: "path",
-};
-
-/** Renders one argument value the way pi's collapsed tool-call preview does. */
-function encodeValue(value: unknown): string {
-  let encoded: string;
-  try {
-    encoded = JSON.stringify(value) ?? String(value);
-  } catch {
-    encoded = String(value);
-  }
-  return encoded;
-}
-
-/** Formats arguments as key=value pairs joined by spaces, like pi's tool-call preview. */
-function formatArgs(input: unknown): string {
-  let entries: [string, unknown][];
-  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
-    entries = Object.entries(input);
-  } else {
-    entries = [["args", input]];
-  }
-  if (entries.length === 0) {
-    return "";
-  }
-  const pairs = entries.map(([key, value]) => `${key}=${encodeValue(value)}`);
-  return pairs.join(" ");
-}
-
-/** Returns the tool's primary argument, or undefined when it is absent or not a string. */
-function primaryArg(toolName: string, input: unknown): string | undefined {
-  const primary = TOOL_INPUT_FIELDS[toolName];
-  if (primary === undefined || typeof input !== "object" || input === null) {
-    return undefined;
-  }
-  const value = (input as Record<string, unknown>)[primary];
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  return value;
-}
-
-/** Returns a summary of the tool input, or null to render no input lines. */
-function describeInput(toolName: string, input: unknown): string | null {
-  if (NO_INPUT_TOOLS.has(toolName)) {
-    return null;
-  }
-  if (input === undefined || input === null) {
-    return "(no arguments)";
-  }
-  const primary = primaryArg(toolName, input);
-  let text: string;
-  if (primary !== undefined) {
-    text = primary;
-  } else {
-    text = formatArgs(input);
-  }
-  if (text === "") {
-    return "(no arguments)";
-  }
-  if (text.length > MAX_INPUT_CHARS) {
-    text = text.slice(0, MAX_INPUT_CHARS - 3) + "...";
-  }
-  return text;
-}
 
 /** One selectable option in the dialog. */
 interface PermissionOption {
@@ -139,23 +51,37 @@ function wrappedWithPrefix(lines: string[], prefix: string, text: string, width:
   }
 }
 
-/**
- * Ask the user to approve or deny a tool call.
- * toolName: name of the tool being called.
- * input: the tool arguments as given by the model (not yet validated).
- */
+/** What the approval prompt shows. */
+export interface ApprovalRequest {
+  /** Name of the tool being called. */
+  toolName: string;
+  /** Tool arguments as given by the model (not yet validated). */
+  input: unknown;
+  /** Heading line; defaults to `Allow <toolName>?`. */
+  title?: string;
+  /** Whether to show the tool argument under the heading; defaults to true. */
+  showInput?: boolean;
+  /** Optional line under the argument, naming the command line the prompt covers. */
+  note?: string;
+}
+
+/** Ask the user to approve or deny a tool call. */
 export async function promptApproval(
   ctx: ExtensionContext,
-  toolName: string,
-  input: unknown,
+  request: ApprovalRequest,
 ): Promise<Approval> {
-  const inputDescription = describeInput(toolName, input);
+  const title = request.title ?? `Allow ${request.toolName}?`;
+  const inputDescription =
+    request.showInput === false ? null : describeInput(request.toolName, request.input);
 
   if (ctx.mode !== "tui") {
     // Fallback for other UI modes: plain select dialog, no reason field.
-    let message = `Allow ${toolName}?`;
+    let message = title;
     if (inputDescription !== null) {
       message += `\n\n${inputDescription}`;
+    }
+    if (request.note !== undefined) {
+      message += `\n\n${request.note}`;
     }
     const choice = await ctx.ui.select(message, [
       "Allow",
@@ -165,7 +91,7 @@ export async function promptApproval(
   }
 
   const result = await ctx.ui.custom<Approval | null>((tui, theme, keybindings, done) => {
-    const titleLines = [`Allow ${toolName}?`];
+    const titleLines = [title];
     if (inputDescription !== null) {
       titleLines.push(...inputDescription.split("\n"));
     }
@@ -276,6 +202,9 @@ export async function promptApproval(
         } else {
           wrappedWithPrefix(lines, " ", theme.fg("muted", line), w);
         }
+      }
+      if (request.note !== undefined) {
+        wrappedWithPrefix(lines, " ", theme.fg("dim", request.note), w);
       }
       lines.push("");
 

@@ -1,77 +1,33 @@
 /**
- * Permission policy engine.
- *
- * Decides whether a tool call should be "allow"ed, "deny"ied, or whether
- * the user should be "ask"ed, based on a config loaded from
- * <agent-dir>/permissions.json (see config.ts for loading and schema
- * validation).
- *
- * Config shape (permissions.json):
- * {
- *   "mode": "write",                  // initial mode; defaults to the first
- *   "modes": {
- *     "read": {
- *       "default": "deny",            // fallback when no tool rule matches
- *       "tools": {
- *         "read": { "policy": "allow" },
- *         "mcp__github__*": { "policy": "ask" },  // "*" wildcard entry
- *         "bash": {
- *           "policy": "ask",
- *           "args": [
- *             { "path": "command", "regex": "^git ", "policy": "allow" }
- *           ]
- *         }
- *       }
- *     },
- *     "write": {
- *       "base": "read",               // inherit "read", then override below
- *       "tools": { "write": { "policy": "allow" } }
- *     },
- *     "deploy": {
- *       "base": "write",
- *       "hidden": true,                // not in the shift+tab cycle
- *       "tools": { ... }
- *     }
- *   },
- *   "groups": {
- *     "notion": {
- *       "description": "Notion workspace",
- *       "tools": ["mcp__notion__*"],    // patterns claiming tools for the group
- *       "read": ["mcp__notion__get_*"],  // read-classified tools
- *       "write": ["mcp__notion__update_*"], // write-classified tools
- *       "default": "ask"              // starting level: deny|ask|read|write|full
- *     }
- *   }
- * }
- *
- * Evaluation:
- * 1. If a group's "tools" patterns match the called tool name (first
- *    group in config order wins), the group's current level decides:
- *    deny blocks everything; ask prompts for everything; read allows
- *    read-classified tools and prompts for the rest; write allows
- *    read- and write-classified tools and prompts for the rest; full
- *    allows everything. Tools matching the group but no "read" or
- *    "write" pattern are undeclared.
- * 2. Otherwise the active mode applies. Exact "tools" entries win
- *    over wildcard entries (keys containing "*"); among wildcards the
- *    first match wins, with a mode's own entries tested before its
- *    base's. Within the matched entry, arg rules are tested in order
- *    and the first match wins.
- * 3. If no arg rule matches, the matched entry's policy applies.
- * 4. Otherwise the global default applies.
- *
- * Arg rules match a value at a dot path into the tool input ("command",
- * "options.recursive", ...). An empty path matches the whole input,
- * JSON-encoded. Non-string values are matched as JSON text. Regexes are
- * precompiled at load time (see config.ts). They are unanchored searches;
- * use ^ and $ to anchor.
- *
- * Modes can inherit from another mode via "base" (see resolveMode).
- * The active mode is chosen and cycled in index.ts; group levels are
- * switched there too.
+ * Permission policy model and engine. See README.md for the config format
+ * and evaluation order.
  */
 
 export type Decision = "allow" | "deny" | "ask";
+
+/** One call the policy judges. */
+export interface ToolCall {
+  toolName: string;
+  input: unknown;
+  /** Text that identifies this call in prompts and denial messages. */
+  subject?: string;
+  /** Text of the call this one came from, when a split produced it. */
+  parentSubject?: string;
+  /** Position among sibling calls, when a split produced more than one. */
+  position?: { index: number; total: number };
+  /** Reason a built-in check rejects this call. */
+  checkDenial?: string;
+}
+
+/** Calls a splitter found, plus whether the split covered the original input. */
+export interface SplitResult {
+  calls: ToolCall[];
+  /** Why the split may not cover the original input. */
+  incomplete?: string;
+}
+
+/** Turns one call into the calls it runs. */
+export type Splitter = (call: ToolCall) => SplitResult | undefined;
 
 /** Access level for a tool group, from most to least restrictive. */
 export type GroupLevel = "deny" | "ask" | "read" | "write" | "full";
@@ -87,8 +43,14 @@ export function isGroupLevel(value: unknown): value is GroupLevel {
 /** Result of evaluating a tool call against the policy. */
 export interface PolicyDecision {
   decision: Decision;
-  /** Which rule produced this decision. Used in denial messages and audit entries. */
+  /** Which rule produced this decision. */
   rule: string;
+}
+
+/** One call paired with the policy decision made against it. */
+export interface GatedCall {
+  call: ToolCall;
+  policy: PolicyDecision;
 }
 
 /** Argument-level policy override. */
@@ -100,12 +62,30 @@ export interface ArgPolicy {
   policy: Decision;
 }
 
-/** Per-tool policy with optional argument-level overrides. */
+/** Guard rule, tested against the original call input before a split. */
+export interface GuardPolicy {
+  /** Dot path into the tool input ("" matches the whole input as JSON). */
+  path: string;
+  /** Precompiled regular expression tested against the value. */
+  regex: RegExp;
+  policy: "deny" | "ask";
+}
+
+/** Per-tool policy with optional argument rules and guards. */
 export interface ToolPolicy {
-  /** Fallback when no arg rule matches. */
+  /** Fallback when no rule matches. */
   policy: Decision;
   /** Argument matchers, tested in order before the tool-level policy. */
   args?: ArgPolicy[];
+  /** Whole-call guards, tested against the original input before a split. */
+  guards?: GuardPolicy[];
+}
+
+/** A tool entry resolved for one call, from a group or a mode. */
+export interface ResolvedPolicy {
+  entry: ToolPolicy;
+  /** Which rule selected this entry. */
+  rule: string;
 }
 
 /** Fully resolved policy for one mode. Tools are keyed by tool name. */
@@ -178,6 +158,10 @@ export interface GroupDefinition {
   write: ToolPattern[];
   /** Level a session starts at. */
   default: GroupLevel;
+  /** Argument rules applied to calls the group claims. */
+  args?: ArgPolicy[];
+  /** Whole-call guards applied to calls the group claims. */
+  guards?: GuardPolicy[];
 }
 
 /** Parsed "groups" section of the config. */
@@ -186,6 +170,9 @@ export interface GroupsConfig {
   order: string[];
   definitions: Record<string, GroupDefinition>;
 }
+
+/** Groups used when the config defines none. */
+export const EMPTY_GROUPS: GroupsConfig = { order: [], definitions: {} };
 
 /** Compile a tool-name pattern into an anchored regex; "*" matches any characters. */
 export function toolPatternRegex(pattern: string): RegExp {
@@ -223,16 +210,21 @@ function classifyTool(toolName: string, group: GroupDefinition): ToolClass {
   return "undeclared";
 }
 
-/**
- * Evaluate a tool call against its group's current level; see the
- * module header for level semantics. Returns undefined when no group
- * claims the tool, so the caller falls back to the mode policy.
- */
-export function evaluateGroup(
+/** Decide a claimed tool from its group level and class. */
+function groupDecision(level: GroupLevel, toolClass: ToolClass): Decision {
+  const allowed =
+    level === "full" ||
+    (level === "read" && toolClass === "read") ||
+    (level === "write" && toolClass !== "undeclared");
+  return level === "deny" ? "deny" : allowed ? "allow" : "ask";
+}
+
+/** Resolve the policy a group applies to a tool; undefined when no group claims it. */
+function resolveGroupPolicy(
   toolName: string,
   groups: GroupsConfig,
   levels: Record<string, GroupLevel>,
-): PolicyDecision | undefined {
+): ResolvedPolicy | undefined {
   const name = findGroup(toolName, groups);
   if (name === undefined) {
     return undefined;
@@ -240,12 +232,58 @@ export function evaluateGroup(
   const group = groups.definitions[name];
   const level = levels[name] ?? group.default;
   const toolClass = classifyTool(toolName, group);
-  const allowed =
-    level === "full" ||
-    (level === "read" && toolClass === "read") ||
-    (level === "write" && toolClass !== "undeclared");
-  const decision: Decision = level === "deny" ? "deny" : allowed ? "allow" : "ask";
-  return { decision, rule: `group ${name} (${level}, ${toolClass})` };
+  return {
+    entry: {
+      policy: groupDecision(level, toolClass),
+      ...(group.args === undefined ? {} : { args: group.args }),
+      ...(group.guards === undefined ? {} : { guards: group.guards }),
+    },
+    rule: `group ${name} (${level}, ${toolClass})`,
+  };
+}
+
+/** Resolve the policy a mode applies to a tool. */
+function resolveModePolicy(toolName: string, config: PolicyConfig): ResolvedPolicy | undefined {
+  const exact = config.tools[toolName];
+  if (exact) {
+    return { entry: exact, rule: toolName };
+  }
+  const wildcard = config.wildcards.find((w) => w.regex.test(toolName));
+  if (wildcard) {
+    return { entry: wildcard.policy, rule: wildcard.pattern };
+  }
+  return undefined;
+}
+
+/** Resolve one call's policy. A group that claims the tool wins over the mode.
+ * When nothing matches, the mode's default applies.
+ */
+export function resolveCallPolicy(
+  toolName: string,
+  config: PolicyConfig,
+  groups: GroupsConfig,
+  levels: Record<string, GroupLevel>,
+): ResolvedPolicy {
+  const group = resolveGroupPolicy(toolName, groups, levels);
+  if (group !== undefined) {
+    return group;
+  }
+  return (
+    resolveModePolicy(toolName, config) ?? {
+      entry: { policy: config.default },
+      rule: "default",
+    }
+  );
+}
+
+/** Resolve and evaluate one call. */
+export function decideCall(
+  call: ToolCall,
+  mode: PolicyConfig,
+  groups: GroupsConfig,
+  levels: Record<string, GroupLevel>,
+): PolicyDecision {
+  return evaluate(call.input, resolveCallPolicy(call.toolName, mode, groups, levels));
 }
 
 /** Look up a value in the tool input by dot path ("" matches the whole input). */
@@ -263,7 +301,12 @@ function valueAtPath(input: unknown, path: string): unknown {
   return current;
 }
 
-function argMatches(rule: ArgPolicy, input: unknown): boolean {
+interface Matcher {
+  path: string;
+  regex: RegExp;
+}
+
+function argMatches(rule: Matcher, input: unknown): boolean {
   const value = valueAtPath(input, rule.path);
   if (value === undefined) {
     return false;
@@ -278,35 +321,37 @@ function regexLabel(regex: RegExp): string {
   return source.length > 40 ? source.slice(0, 40) + "..." : source;
 }
 
-/**
- * Evaluate a tool call against a mode's resolved policy.
- *
- * toolName: the tool being called ("bash", "read", "write", "edit",
- *           "find", "grep", "ls", custom tools, MCP tools, ...).
- * input:    the tool arguments as given by the model (not yet validated).
- * policy:   the active mode's resolved policy.
- */
-export function evaluate(toolName: string, input: unknown, config: PolicyConfig): PolicyDecision {
-  const exact = config.tools[toolName];
-  if (exact) {
-    return evaluateEntry(input, exact, toolName);
-  }
-  const wildcard = config.wildcards.find((w) => w.regex.test(toolName));
-  if (wildcard) {
-    return evaluateEntry(input, wildcard.policy, wildcard.pattern);
-  }
-  return { decision: config.default, rule: "default" };
+function pathLabel(path: string): string {
+  return path === "" ? "<input>" : path;
 }
 
-/** Apply one tool entry's arg rules, then its tool-level policy. */
-function evaluateEntry(input: unknown, entry: ToolPolicy, rule: string): PolicyDecision {
-  for (const arg of entry.args ?? []) {
+/** Evaluate one call against its resolved policy. */
+export function evaluate(input: unknown, resolved: ResolvedPolicy): PolicyDecision {
+  for (const arg of resolved.entry.args ?? []) {
     if (argMatches(arg, input)) {
-      const path = arg.path === "" ? "<input>" : arg.path;
-      return { decision: arg.policy, rule: `${rule}:${path}:${regexLabel(arg.regex)}` };
+      return {
+        decision: arg.policy,
+        rule: `${resolved.rule}:${pathLabel(arg.path)}:${regexLabel(arg.regex)}`,
+      };
     }
   }
-  return { decision: entry.policy, rule };
+  return { decision: resolved.entry.policy, rule: resolved.rule };
+}
+
+/** Evaluate a call's guards; undefined when no guard matches. */
+export function evaluateGuards(
+  input: unknown,
+  resolved: ResolvedPolicy,
+): PolicyDecision | undefined {
+  for (const guard of resolved.entry.guards ?? []) {
+    if (argMatches(guard, input)) {
+      return {
+        decision: guard.policy,
+        rule: `${resolved.rule}:guard:${pathLabel(guard.path)}:${regexLabel(guard.regex)}`,
+      };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -316,9 +361,9 @@ function evaluateEntry(input: unknown, entry: ToolPolicy, rule: string): PolicyD
  * entries are merged per tool name:
  * - a tool only one side mentions is used as-is;
  * - a tool both sides mention keeps the mode's tool-level policy, and
- *   concatenates arg rules with the mode's own rules first. Arg rules
+ *   concatenates args and guards with the mode's own rules first. Rules
  *   are first-match-wins at evaluation time, so an own rule shadows an
- *   inherited rule that matches the same input. Arg rules cannot be
+ *   inherited rule that matches the same input. Rules cannot be
  *   removed, only shadowed.
  *
  * Wildcard entries (keys containing "*") are kept in a separate
@@ -355,14 +400,57 @@ export function resolveMode(
       continue;
     }
     const inherited = base.tools[tool];
-    tools[tool] =
-      inherited === undefined
-        ? own
-        : { policy: own.policy, args: [...(own.args ?? []), ...(inherited.args ?? [])] };
+    const args = [...(own.args ?? []), ...(inherited?.args ?? [])];
+    const guards = [...(own.guards ?? []), ...(inherited?.guards ?? [])];
+    tools[tool] = {
+      policy: own.policy,
+      ...(args.length > 0 ? { args } : {}),
+      ...(guards.length > 0 ? { guards } : {}),
+    };
   }
   return {
     default: definition.default ?? base.default,
     tools,
     wildcards: [...ownWildcards, ...base.wildcards],
   };
+}
+
+/**
+ * Resolve every mode definition and pick the initial mode. Returns undefined
+ * when no mode resolves; the caller falls back to the built-in modes.
+ */
+export function buildModesConfig(
+  definitions: Record<string, ModeDefinition>,
+  initialMode: string | undefined,
+  errors: string[],
+): { mode: string; modes: ModesConfig } | undefined {
+  const order = Object.keys(definitions);
+  const resolved: Record<string, PolicyConfig> = {};
+  for (const name of order) {
+    try {
+      resolved[name] = resolveMode(definitions, name);
+    } catch (err) {
+      errors.push(`permissions.json: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const valid = order.filter((name) => resolved[name] !== undefined);
+  if (valid.length === 0) {
+    errors.push("permissions.json: no usable modes; using built-in modes");
+    return undefined;
+  }
+
+  const cycle = valid.filter((name) => definitions[name].hidden !== true);
+
+  let start = valid[0];
+  if (initialMode !== undefined) {
+    if (resolved[initialMode] !== undefined) {
+      start = initialMode;
+    } else {
+      errors.push(
+        `permissions.json: "mode" is not a defined mode (${initialMode}); using "${start}"`,
+      );
+    }
+  }
+  return { mode: start, modes: { order: valid, cycle, resolved } };
 }
