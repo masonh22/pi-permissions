@@ -32,6 +32,10 @@ test("allows read-only commands that were previously missing", () => {
     "awk '/foo|bar/' f",
     "sort -n f",
     "tree .",
+    "cd",
+    "cd /tmp",
+    "cd ../..",
+    "cd ~/src",
     "yq '.a' f",
     "git log -n 1",
     "git grep foo",
@@ -60,6 +64,9 @@ test("asks for commands that change host state or use the network", () => {
     "file -C -m magic",
     "hostname newname",
     "git ls-remote origin",
+    "cd $HOME",
+    "cd 'my dir'",
+    "cd /tmp > /tmp/log",
   ];
   for (const command of commands) {
     assert.equal(decision(command), "ask", command);

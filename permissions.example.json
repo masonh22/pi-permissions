@@ -49,6 +49,7 @@
             { "path": "command", "regex": "^(sort|uniq|cut|tr|column|tac|rev)\\b", "policy": "allow" },
             { "path": "command", "regex": "^(basename|dirname|realpath|readlink|which|whereis|type)\\b", "policy": "allow" },
             { "path": "command", "regex": "^(file|stat|wc|du|df|pwd)\\b", "policy": "allow" },
+            { "path": "command", "regex": "^cd([ \\t]+[\\w~./-]+)*[ \\t]*$", "policy": "allow" },
             { "path": "command", "regex": "^(whoami|id|uname|uptime)\\b", "policy": "allow" },
             { "path": "command", "regex": "^hostname(\\s+(-[adfiIsA]|--all-fqdns|--long|--short|--domain|--fqdn|--ip-address|--all-ip-addresses))*\\s*$", "policy": "allow" },
             { "path": "command", "regex": "^date\\b(?![\\s\\S]*\\s(-s|--set))", "policy": "allow" },

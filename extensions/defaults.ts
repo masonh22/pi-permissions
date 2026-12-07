@@ -61,6 +61,7 @@ const READONLY_BASH_ARGS: ArgPolicy[] = [
   bashArg("allow", /^(sort|uniq|cut|tr|column|tac|rev)\b/),
   bashArg("allow", /^(basename|dirname|realpath|readlink|which|whereis|type)\b/),
   bashArg("allow", /^(file|stat|wc|du|df|pwd)\b/),
+  bashArg("allow", /^cd([ \t]+[\w~./-]+)*[ \t]*$/),
   bashArg("allow", /^(whoami|id|uname|uptime)\b/),
   bashArg("allow", /^hostname(\s+(-[adfiIsA]|--all-fqdns|--long|--short|--domain|--fqdn|--ip-address|--all-ip-addresses))*\s*$/),
   bashArg("allow", /^date\b(?![\s\S]*\s(-s|--set))/),
