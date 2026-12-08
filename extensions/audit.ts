@@ -43,6 +43,22 @@ function rejectedCommand(gated: GatedCall): string {
   return `disallowed command ${at}${quotedCommand(call.subject ?? "")}`;
 }
 
+/**
+ * Why the call was blocked, as the model reads it. A reason the user typed
+ * carries its source, so the model reads it as the user's words.
+ */
+function denialDetail(source: AuditSource, reason?: string): string {
+  if (source === "no-ui") {
+    return "no UI available to ask for approval";
+  }
+  if (source !== "user") {
+    return reason ?? "no reason given";
+  }
+  return reason === undefined
+    ? "the user denied the call, no reason given"
+    : `denial reason from the user: ${reason}`;
+}
+
 export function createAudit(pi: ExtensionAPI): Audit {
   const auditDenial = (entry: PermissionDenial): void => {
     try {
@@ -65,8 +81,7 @@ export function createAudit(pi: ExtensionAPI): Audit {
         ...(reason ? { reason } : {}),
         timestamp: new Date().toISOString(),
       });
-      const detail =
-        source === "no-ui" ? "no UI available to ask for approval" : (reason ?? "no reason given");
+      const detail = denialDetail(source, reason);
       const rejected = call.subject === undefined ? "" : `: ${rejectedCommand(gated)}`;
       return {
         block: true,
