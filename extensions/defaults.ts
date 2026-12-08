@@ -118,6 +118,10 @@ const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
       edit: { policy: "allow" },
     },
   },
+  full: {
+    hidden: true,
+    default: "allow",
+  },
 };
 
 function defaultModeConfig(): { mode: string; modes: ModesConfig } {

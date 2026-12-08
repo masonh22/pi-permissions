@@ -127,3 +127,6 @@ With no config file:
   and `codemode`; it asks for `bash` and `powershell`, with arg rules that
   allow read-only `bash` commands.
 - `write` inherits `read` and also allows `write` and `edit`.
+- `full` allows every call, except that the built-in check denies a bash
+  command where a shell reads its script from stdin, such as `curl ... | sh`.
+  `full` is hidden, so `shift+tab` skips it; `/permissions full` switches to it.

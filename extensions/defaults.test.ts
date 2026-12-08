@@ -16,6 +16,11 @@ function decision(command: string): string {
   return decideCall(call, DEFAULT_CONFIG.modes.resolved.read, DEFAULT_CONFIG.groups, {}).decision;
 }
 
+function fullDecision(toolName: string, input: unknown): string {
+  return decideCall({ toolName, input }, DEFAULT_CONFIG.modes.resolved.full, DEFAULT_CONFIG.groups, {})
+    .decision;
+}
+
 test("allows read-only commands that were previously missing", () => {
   const commands = [
     "echo hi",
@@ -43,6 +48,24 @@ test("allows read-only commands that were previously missing", () => {
   ];
   for (const command of commands) {
     assert.equal(decision(command), "allow", command);
+  }
+});
+
+test("keeps full out of the shift+tab cycle", () => {
+  assert.deepEqual(DEFAULT_CONFIG.modes.cycle, ["read", "write"]);
+  assert.ok(DEFAULT_CONFIG.modes.order.includes("full"));
+});
+
+test("allows every tool in full mode", () => {
+  const calls: Array<[string, unknown]> = [
+    ["bash", { command: "rm -rf /tmp/x" }],
+    ["powershell", { command: "Remove-Item x" }],
+    ["write", { path: "x", content: "y" }],
+    ["edit", { path: "x", edits: [] }],
+    ["mcp__slack__slack_send_message", { text: "hi" }],
+  ];
+  for (const [toolName, input] of calls) {
+    assert.equal(fullDecision(toolName, input), "allow", toolName);
   }
 });
 
