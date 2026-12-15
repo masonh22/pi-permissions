@@ -9,12 +9,10 @@ export type Decision = "allow" | "deny" | "ask";
 export interface ToolCall {
   toolName: string;
   input: unknown;
-  /** Text that identifies this call in prompts and denial messages. */
+  /** Text that identifies this call in prompts and audit entries. */
   subject?: string;
   /** Text of the call this one came from, when a split produced it. */
   parentSubject?: string;
-  /** Position among sibling calls, when a split produced more than one. */
-  position?: { index: number; total: number };
   /** Reason a built-in check rejects this call. */
   checkDenial?: string;
 }
@@ -45,6 +43,8 @@ export interface PolicyDecision {
   decision: Decision;
   /** Which rule produced this decision. */
   rule: string;
+  /** The text a guard's regex matched. */
+  firedOn?: string;
 }
 
 /** One call paired with the policy decision made against it. */
@@ -238,7 +238,7 @@ function resolveGroupPolicy(
       ...(group.args === undefined ? {} : { args: group.args }),
       ...(group.guards === undefined ? {} : { guards: group.guards }),
     },
-    rule: `group ${name} (${level}, ${toolClass})`,
+    rule: toolName,
   };
 }
 
@@ -306,13 +306,14 @@ interface Matcher {
   regex: RegExp;
 }
 
-function argMatches(rule: Matcher, input: unknown): boolean {
+/** The text a rule's regex matches in the input, or undefined when it does not match. */
+function matchText(rule: Matcher, input: unknown): string | undefined {
   const value = valueAtPath(input, rule.path);
   if (value === undefined) {
-    return false;
+    return undefined;
   }
   const text = typeof value === "string" ? value : JSON.stringify(value);
-  return rule.regex.test(text);
+  return rule.regex.exec(text)?.[0];
 }
 
 /** Returns a short label for a rule's regex, for denial messages and audit entries. */
@@ -328,7 +329,7 @@ function pathLabel(path: string): string {
 /** Evaluate one call against its resolved policy. */
 export function evaluate(input: unknown, resolved: ResolvedPolicy): PolicyDecision {
   for (const arg of resolved.entry.args ?? []) {
-    if (argMatches(arg, input)) {
+    if (matchText(arg, input) !== undefined) {
       return {
         decision: arg.policy,
         rule: `${resolved.rule}:${pathLabel(arg.path)}:${regexLabel(arg.regex)}`,
@@ -344,10 +345,12 @@ export function evaluateGuards(
   resolved: ResolvedPolicy,
 ): PolicyDecision | undefined {
   for (const guard of resolved.entry.guards ?? []) {
-    if (argMatches(guard, input)) {
+    const firedOn = matchText(guard, input);
+    if (firedOn !== undefined) {
       return {
         decision: guard.policy,
         rule: `${resolved.rule}:guard:${pathLabel(guard.path)}:${regexLabel(guard.regex)}`,
+        firedOn,
       };
     }
   }

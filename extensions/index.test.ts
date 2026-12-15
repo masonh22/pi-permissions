@@ -118,7 +118,10 @@ test("blocks a denied split command before prompting", async () => {
     }),
     "cat file && rm -rf /tmp/x",
   );
-  assert.match((result as { reason: string }).reason, /rm -rf \/tmp\/x/);
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] The permissions policy denied this 'bash' call (mode: read, rule: bash:command:^rm\\b). The call was not executed.",
+  );
   assert.equal(prompts.length, 0);
 });
 
@@ -163,6 +166,63 @@ test("a group guard applies to a claim and its split calls", async () => {
     },
     "cat a | sudo sh",
   );
-  assert.match((result as { reason: string }).reason, /group shell/);
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] The permissions policy denied this 'bash' call (mode: read, rule: bash:guard:command:\\|\\s*(?:sudo\\s+)?sh\\b). The call was not executed. The rule fired on: \"| sudo sh\".",
+  );
   assert.equal(prompts.length, 0);
+});
+
+test("a group denial labels the rule with the tool name", async () => {
+  const { result } = await runToolCall(
+    {
+      mode: "read",
+      modes: { read: { default: "allow", tools: {} } },
+      groups: { shell: { tools: ["bash"], default: "deny" } },
+    },
+    "echo hi",
+  );
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] The permissions policy denied this 'bash' call (mode: read, rule: bash). The call was not executed.",
+  );
+});
+
+test("a group argument denial labels the rule like a mode argument rule", async () => {
+  const { result } = await runToolCall(
+    {
+      mode: "read",
+      modes: { read: { default: "allow", tools: {} } },
+      groups: {
+        shell: {
+          tools: ["bash"],
+          default: "full",
+          args: [{ path: "command", regex: "^rm\\b", policy: "deny" }],
+        },
+      },
+    },
+    "rm file",
+  );
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] The permissions policy denied this 'bash' call (mode: read, rule: bash:command:^rm\\b). The call was not executed.",
+  );
+});
+
+test("a user denial names the user and states the call was not executed", async () => {
+  const { result } = await runToolCall(modeConfig({}), "echo hi", {
+    selectResult: "Deny",
+  });
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] The user denied this 'bash' call (mode: read, rule: bash). The call was not executed. The user gave no reason. Do not retry this call; ask the user how to proceed.",
+  );
+});
+
+test("a no-UI denial says approval was required but no UI was available", async () => {
+  const { result } = await runToolCall(modeConfig({}), "echo hi", { hasUI: false });
+  assert.equal(
+    (result as { reason: string }).reason,
+    "[permissions] This 'bash' call (mode: read, rule: bash) requires approval, but no interactive UI is available, so it was blocked. The call was not executed.",
+  );
 });

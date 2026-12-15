@@ -4,7 +4,7 @@
 
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import type { GatedCall } from "./policy.ts";
+import type { GatedCall, PolicyDecision } from "./policy.ts";
 import { quotedCommand } from "./tool-input.ts";
 
 export type AuditSource = "user" | "policy" | "no-ui";
@@ -37,26 +37,47 @@ export interface Audit {
 
 const AUDIT_ENTRY_TYPE = "permissions";
 
-function rejectedCommand(gated: GatedCall): string {
-  const { call } = gated;
-  const at = call.position === undefined ? "" : `${call.position.index} of ${call.position.total} `;
-  return `disallowed command ${at}${quotedCommand(call.subject ?? "")}`;
+/**
+ * The text a guard's regex matched, so the model knows which part of the
+ * input to change.
+ */
+function firedOnClause(policy: PolicyDecision): string {
+  const fired = policy.firedOn;
+  return fired === undefined ? "" : ` The rule fired on: ${quotedCommand(fired)}.`;
 }
 
 /**
- * Why the call was blocked, as the model reads it. A reason the user typed
- * carries its source, so the model reads it as the user's words.
+ * Returns the block reason the model sees for this call. The model stops or
+ * retries depending on who it believes denied, so each source names its
+ * actor: a human denial should stop the model, a policy refusal should send
+ * it to change the call instead.
  */
-function denialDetail(source: AuditSource, reason?: string): string {
-  if (source === "no-ui") {
-    return "no UI available to ask for approval";
+function denialSentence(
+  source: AuditSource,
+  toolName: string,
+  rule: string,
+  mode: string,
+  gated: GatedCall,
+  reason?: string,
+): string {
+  const id = `'${toolName}' call (mode: ${mode}, rule: ${rule})`;
+  const notExecuted = "The call was not executed.";
+  let sentence: string;
+  switch (source) {
+    case "user":
+      sentence =
+        reason === undefined
+          ? `The user denied this ${id}. ${notExecuted} The user gave no reason. Do not retry this call; ask the user how to proceed.`
+          : `The user denied this ${id}. ${notExecuted} Reason: ${reason}`;
+      break;
+    case "no-ui":
+      sentence = `This ${id} requires approval, but no interactive UI is available, so it was blocked. ${notExecuted}`;
+      break;
+    case "policy":
+      sentence = `The permissions policy denied this ${id}. ${notExecuted}`;
+      break;
   }
-  if (source !== "user") {
-    return reason ?? "no reason given";
-  }
-  return reason === undefined
-    ? "the user denied the call, no reason given"
-    : `denial reason from the user: ${reason}`;
+  return sentence + firedOnClause(gated.policy);
 }
 
 export function createAudit(pi: ExtensionAPI): Audit {
@@ -81,11 +102,11 @@ export function createAudit(pi: ExtensionAPI): Audit {
         ...(reason ? { reason } : {}),
         timestamp: new Date().toISOString(),
       });
-      const detail = denialDetail(source, reason);
-      const rejected = call.subject === undefined ? "" : `: ${rejectedCommand(gated)}`;
       return {
         block: true,
-        reason: `[permissions] ${event.toolName} denied (mode: ${activeMode}, rule: ${policy.rule})${rejected}: ${detail}`,
+        reason:
+          `[permissions] ` +
+          denialSentence(source, event.toolName, policy.rule, activeMode, gated, reason),
       };
     },
   };

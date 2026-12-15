@@ -194,18 +194,13 @@ export function splitBashCall(call: ToolCall): SplitResult | undefined {
   }
 
   const total = split.commands.length;
-  const calls = split.commands.map((command, i) => {
+  const calls = split.commands.map((command) => {
     const checkDenial = hardDenyReason(command.node);
     return {
       toolName: call.toolName,
       input: { ...input, command: command.text },
       subject: command.text,
-      ...(total > 1
-        ? {
-            parentSubject: line,
-            position: { index: i + 1, total },
-          }
-        : {}),
+      ...(total > 1 ? { parentSubject: line } : {}),
       ...(checkDenial === undefined ? {} : { checkDenial }),
     };
   });

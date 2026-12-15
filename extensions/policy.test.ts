@@ -62,7 +62,7 @@ test("a group claim supplies its own args and guards", () => {
     guards: [{ path: "command", regex: /\|\s*sh\b/, policy: "ask" }],
   });
   const target = resolveCallPolicy("bash", mode, groups, { shell: "full" });
-  assert.equal(target.rule, "group shell (full, undeclared)");
+  assert.equal(target.rule, "bash");
   assert.equal(evaluate({ command: "rm -rf /tmp/x" }, target).decision, "deny");
   assert.equal(evaluateGuards({ command: "cat x | sh" }, target)?.decision, "ask");
 });
