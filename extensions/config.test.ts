@@ -4,10 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { loadPermissionsConfig } from "./config.ts";
+import { DEFAULT_MODE_DEFINITIONS } from "./defaults.ts";
 
 function bashArg(regex: string, policy: "allow" | "deny" | "ask") {
   return { path: "command", regex, policy };
 }
+
+const builtInReadBash = DEFAULT_MODE_DEFINITIONS.read.tools!.bash;
 
 function withConfig(
   config: unknown,
@@ -32,9 +35,9 @@ function withConfig(
 test("parses args and guards for tools and groups", () => {
   withConfig(
     {
-      mode: "read",
+      mode: "custom",
       modes: {
-        read: {
+        custom: {
           default: "ask",
           tools: {
             bash: {
@@ -57,15 +60,110 @@ test("parses args and guards for tools and groups", () => {
     ({ config, errors }) => {
       assert.deepEqual(errors, []);
 
-      const bash = config.modes.resolved.read.tools.bash;
+      // A mode name the file invents starts from an empty definition, so
+      // the file's own rules are the only ones present.
+      const bash = config.modes.resolved.custom.tools.bash;
       assert.deepEqual(bash.args?.map((rule) => rule.path), ["command"]);
       assert.equal(bash.args?.[0].policy, "allow");
+      assert.equal(bash.args?.[0].regex.source, "^git ");
       assert.deepEqual(bash.guards?.map((rule) => rule.path), ["command"]);
       assert.equal(bash.guards?.[0].policy, "deny");
+      assert.equal(bash.guards?.[0].regex.source, "\\|\\s*sh\\b");
 
       const group = config.groups.definitions.shell;
       assert.deepEqual(group.args?.map((rule) => rule.path), ["command"]);
       assert.deepEqual(group.guards?.map((rule) => rule.path), ["command"]);
+    },
+  );
+});
+
+test("built-in modes stay defined when the file does not name them", () => {
+  withConfig(
+    {
+      modes: {
+        audit: { base: "read", default: "deny" },
+      },
+    },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(config.modes.order, ["audit", "read", "write", "full"]);
+      assert.equal(config.mode, "audit");
+      assert.deepEqual(
+        config.modes.resolved.audit.tools.bash.args?.map((rule) => rule.regex.source),
+        builtInReadBash.args!.map((rule) => rule.regex.source),
+      );
+      assert.equal(config.modes.resolved.write.tools.write.policy, "allow");
+    },
+  );
+});
+
+test("a file mode that names itself in base inherits the built-in mode", () => {
+  withConfig(
+    {
+      modes: {
+        read: {
+          base: "read",
+          tools: { bash: { policy: "ask", args: [bashArg("^npm test", "allow")] } },
+        },
+      },
+    },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      const bash = config.modes.resolved.read.tools.bash;
+      assert.equal(bash.args?.[0].regex.source, "^npm test");
+      assert.equal(bash.args?.length, builtInReadBash.args!.length + 1);
+      assert.deepEqual(
+        bash.guards?.map((rule) => rule.regex.source),
+        builtInReadBash.guards!.map((rule) => rule.regex.source),
+      );
+      // The built-in "write" bases on "read", so it sees the file's rules too.
+      const writeBash = config.modes.resolved.write.tools.bash;
+      assert.equal(writeBash.args?.[0].regex.source, "^npm test");
+      assert.equal(writeBash.args?.length, builtInReadBash.args!.length + 1);
+    },
+  );
+});
+
+test("a file mode that shadows a built-in mode replaces it", () => {
+  withConfig(
+    {
+      modes: {
+        read: {
+          default: "ask",
+          tools: { bash: { policy: "ask", args: [bashArg("^git ", "allow")] } },
+        },
+      },
+    },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      const bash = config.modes.resolved.read.tools.bash;
+      assert.equal(bash.args?.length, 1);
+      assert.equal(bash.args?.[0].regex.source, "^git ");
+      assert.equal(bash.guards, undefined);
+      // "write" still bases on the replacing "read".
+      assert.equal(config.modes.resolved.write.tools.bash.args?.length, 1);
+    },
+  );
+});
+
+test("a file mode that names itself with no built-in mode of that name is dropped", () => {
+  withConfig(
+    { modes: { audit: { base: "audit", default: "deny" } } },
+    ({ config, errors }) => {
+      assert.ok(errors.some((error) => error.includes('"base" names itself')));
+      assert.deepEqual(config.modes.order, ["read", "write", "full"]);
+      assert.equal(config.mode, "read");
+    },
+  );
+});
+
+test("a file whose modes are all unusable falls back to the built-in modes", () => {
+  withConfig(
+    { modes: { broken: 5 } },
+    ({ config, errors }) => {
+      assert.ok(errors.some((error) => error.includes("no usable modes")));
+      assert.deepEqual(config.modes.order, ["read", "write", "full"]);
+      assert.equal(config.mode, "read");
     },
   );
 });

@@ -1,18 +1,20 @@
 /**
  * Config loading and validation for <agent-dir>/permissions.json.
- * See README.md for the file format. A missing or invalid file falls back
- * to the built-in modes in defaults.ts.
+ * See README.md for the file format. The built-in modes in defaults.ts
+ * are always defined, and the file's modes layer over them; see
+ * layerModeDefinitions. Invalid entries are reported and dropped.
  */
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DEFAULT_CONFIG } from "./defaults.ts";
+import { DEFAULT_CONFIG, DEFAULT_MODE_DEFINITIONS } from "./defaults.ts";
 import {
   EMPTY_GROUPS,
   GROUP_LEVELS,
   buildModesConfig,
   isGroupLevel,
+  mergeModeDefinition,
   toolPatternRegex,
   type ArgPolicy,
   type Decision,
@@ -281,7 +283,7 @@ function parseGroups(value: unknown, errors: string[]): GroupsConfig {
 }
 
 function parseModeDefinition(name: string, value: unknown, errors: string[]): ModeDefinition | undefined {
-  const where = `permissions.json: modes["${name}"]`;
+  const where = whereMode(name);
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
@@ -324,6 +326,54 @@ function parseModeDefinition(name: string, value: unknown, errors: string[]): Mo
     }
   }
   return definition;
+}
+
+/**
+ * Lay the file's mode definitions over the built-in definitions.
+ *
+ * A file mode whose "base" names itself inherits the built-in mode of
+ * the same name: the two merge with mergeModeDefinition. Naming itself
+ * with no built-in mode of that name is an error, and the definition
+ * is dropped. Any other file mode replaces the built-in mode of the
+ * same name.
+ *
+ * File mode names come first, in file order, then built-in names the
+ * file does not define, so the file's first mode is the initial mode
+ * when the file sets no "mode".
+ */
+function layerModeDefinitions(
+  builtIn: Record<string, ModeDefinition>,
+  file: Record<string, ModeDefinition>,
+  errors: string[],
+): Record<string, ModeDefinition> {
+  const layered: Record<string, ModeDefinition> = {};
+  for (const [name, definition] of Object.entries(file)) {
+    if (definition.base === name) {
+      const below = builtIn[name];
+      if (below === undefined) {
+        errors.push(
+          `${whereMode(name)}: "base" names itself, but no built-in mode "${name}" exists to inherit from`,
+        );
+      } else {
+        // Strip the self-reference so the merged mode keeps the
+        // built-in mode's base as its own.
+        const { base: _self, ...own } = definition;
+        layered[name] = mergeModeDefinition(own, below);
+      }
+      continue;
+    }
+    layered[name] = definition;
+  }
+  for (const [name, definition] of Object.entries(builtIn)) {
+    if (layered[name] === undefined) {
+      layered[name] = definition;
+    }
+  }
+  return layered;
+}
+
+function whereMode(name: string): string {
+  return `permissions.json: modes["${name}"]`;
 }
 
 export function loadPermissionsConfig(): { config: PermissionsConfig; errors: string[] } {
@@ -382,9 +432,15 @@ export function loadPermissionsConfig(): { config: PermissionsConfig; errors: st
       definitions[name] = definition;
     }
   }
-  const modeConfig = buildModesConfig(definitions, mode, errors);
-  if (modeConfig === undefined) {
-    return { config: { ...DEFAULT_CONFIG, groups }, errors };
+  if (Object.keys(definitions).length === 0) {
+    errors.push("permissions.json: no usable modes; using built-in modes");
   }
+  // The layered definitions always contain the built-in modes, which
+  // always resolve, so buildModesConfig cannot throw here.
+  const modeConfig = buildModesConfig(
+    layerModeDefinitions(DEFAULT_MODE_DEFINITIONS, definitions, errors),
+    mode,
+    errors,
+  );
   return { config: { ...modeConfig, groups }, errors };
 }

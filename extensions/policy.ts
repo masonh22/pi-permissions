@@ -358,6 +358,59 @@ export function evaluateGuards(
 }
 
 /**
+ * Merge a tool entry with the entry it inherits from; resolveMode
+ * documents the merge rule.
+ */
+function mergeToolPolicy(top: ToolPolicy, bottom: ToolPolicy | undefined): ToolPolicy {
+  const args = [...(top.args ?? []), ...(bottom?.args ?? [])];
+  const guards = [...(top.guards ?? []), ...(bottom?.guards ?? [])];
+  return {
+    policy: top.policy,
+    ...(args.length > 0 ? { args } : {}),
+    ...(guards.length > 0 ? { guards } : {}),
+  };
+}
+
+/**
+ * Merge two tool maps per tool name with mergeToolPolicy, keeping the
+ * top's key order and appending entries only the bottom defines, so a
+ * top wildcard still precedes a bottom wildcard.
+ */
+function mergeToolMaps(
+  top: Record<string, ToolPolicy>,
+  bottom: Record<string, ToolPolicy>,
+): Record<string, ToolPolicy> {
+  const merged: Record<string, ToolPolicy> = {};
+  for (const [name, policy] of Object.entries(top)) {
+    merged[name] = mergeToolPolicy(policy, bottom[name]);
+  }
+  for (const [name, policy] of Object.entries(bottom)) {
+    if (merged[name] === undefined) {
+      merged[name] = policy;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Merge a mode definition over a same-named definition it inherits
+ * from: each top-level field, including "base", takes the top's value
+ * when set, otherwise the bottom's, and "tools" merges per tool name
+ * (see mergeToolMaps).
+ */
+export function mergeModeDefinition(
+  top: ModeDefinition,
+  bottom: ModeDefinition,
+): ModeDefinition {
+  return {
+    base: top.base ?? bottom.base,
+    default: top.default ?? bottom.default,
+    hidden: top.hidden ?? bottom.hidden,
+    tools: mergeToolMaps(top.tools ?? {}, bottom.tools ?? {}),
+  };
+}
+
+/**
  * Resolve a mode definition against its base chain.
  *
  * The mode's own "default" replaces the base's. For tools, the two
@@ -402,14 +455,7 @@ export function resolveMode(
       ownWildcards.push({ pattern: tool, regex: toolPatternRegex(tool), policy: own });
       continue;
     }
-    const inherited = base.tools[tool];
-    const args = [...(own.args ?? []), ...(inherited?.args ?? [])];
-    const guards = [...(own.guards ?? []), ...(inherited?.guards ?? [])];
-    tools[tool] = {
-      policy: own.policy,
-      ...(args.length > 0 ? { args } : {}),
-      ...(guards.length > 0 ? { guards } : {}),
-    };
+    tools[tool] = mergeToolPolicy(own, base.tools[tool]);
   }
   return {
     default: definition.default ?? base.default,
@@ -419,14 +465,16 @@ export function resolveMode(
 }
 
 /**
- * Resolve every mode definition and pick the initial mode. Returns undefined
- * when no mode resolves; the caller falls back to the built-in modes.
+ * Resolve every mode definition and pick the initial mode. A mode that
+ * fails to resolve (unknown base, inheritance cycle) is reported in
+ * errors and dropped. Throws when no mode resolves; every caller layers
+ * in the built-in modes, which always resolve.
  */
 export function buildModesConfig(
   definitions: Record<string, ModeDefinition>,
   initialMode: string | undefined,
   errors: string[],
-): { mode: string; modes: ModesConfig } | undefined {
+): { mode: string; modes: ModesConfig } {
   const order = Object.keys(definitions);
   const resolved: Record<string, PolicyConfig> = {};
   for (const name of order) {
@@ -439,8 +487,7 @@ export function buildModesConfig(
 
   const valid = order.filter((name) => resolved[name] !== undefined);
   if (valid.length === 0) {
-    errors.push("permissions.json: no usable modes; using built-in modes");
-    return undefined;
+    throw new Error("no usable modes: none of the given mode definitions resolved");
   }
 
   const cycle = valid.filter((name) => definitions[name].hidden !== true);

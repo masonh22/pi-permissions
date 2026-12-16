@@ -4,6 +4,7 @@ import {
   evaluate,
   evaluateGuards,
   resolveCallPolicy,
+  mergeModeDefinition,
   resolveMode,
   toolPatternRegex,
   type GroupDefinition,
@@ -13,10 +14,15 @@ import {
   type ToolPolicy,
 } from "./policy.ts";
 
+const gitAllow = { path: "command", regex: /^git /, policy: "allow" } as const;
+const statusAsk = { path: "command", regex: /^git status$/, policy: "ask" } as const;
+const shGuard = { path: "command", regex: /\|\s*sh\b/, policy: "deny" } as const;
+const curlAsk = { path: "command", regex: /curl/, policy: "ask" } as const;
+
 const bashPolicy: ToolPolicy = {
   policy: "ask",
-  args: [{ path: "command", regex: /^git /, policy: "allow" }],
-  guards: [{ path: "command", regex: /\|\s*sh\b/, policy: "deny" }],
+  args: [gitAllow],
+  guards: [shGuard],
 };
 
 function modeWith(entry: ToolPolicy): PolicyConfig {
@@ -71,21 +77,13 @@ test("mode inheritance merges args and guards with own rules first", () => {
   const definitions: Record<string, ModeDefinition> = {
     base: {
       tools: {
-        bash: {
-          policy: "ask",
-          args: [{ path: "command", regex: /^git /, policy: "allow" }],
-          guards: [{ path: "command", regex: /\|\s*sh\b/, policy: "deny" }],
-        },
+        bash: { policy: "ask", args: [gitAllow], guards: [shGuard] },
       },
     },
     own: {
       base: "base",
       tools: {
-        bash: {
-          policy: "ask",
-          args: [{ path: "command", regex: /^git status$/, policy: "ask" }],
-          guards: [{ path: "command", regex: /curl/, policy: "ask" }],
-        },
+        bash: { policy: "ask", args: [statusAsk], guards: [curlAsk] },
       },
     },
   };
@@ -93,6 +91,42 @@ test("mode inheritance merges args and guards with own rules first", () => {
   const entry = resolved.tools.bash;
   assert.equal(entry.args?.length, 2);
   assert.equal(entry.guards?.length, 2);
-  assert.equal(entry.args?.[0].policy, "ask");
-  assert.equal(entry.guards?.[0].policy, "ask");
+  assert.equal(entry.args?.[0].regex.source, "^git status$");
+  assert.equal(entry.guards?.[0].regex.source, "curl");
+});
+
+test("mergeModeDefinition lets a set top field win and falls back to the bottom", () => {
+  const bottom: ModeDefinition = {
+    base: "root",
+    default: "ask",
+    hidden: true,
+    tools: {
+      bash: { policy: "ask", args: [gitAllow], guards: [shGuard] },
+      grep: { policy: "allow" },
+      "mcp__*": { policy: "ask" },
+    },
+  };
+
+  const unset = mergeModeDefinition(
+    { tools: { bash: { policy: "deny", args: [statusAsk] } } },
+    bottom,
+  );
+  assert.equal(unset.base, "root");
+  assert.equal(unset.default, "ask");
+  assert.equal(unset.hidden, true);
+  assert.deepEqual(
+    unset.tools?.bash.args?.map((rule) => rule.regex.source),
+    ["^git status$", "^git "],
+  );
+  assert.deepEqual(unset.tools?.grep, { policy: "allow" });
+  assert.deepEqual(unset.tools?.["mcp__*"], { policy: "ask" });
+
+  // hidden: false counts as set, so a top clears the bottom's hidden mode.
+  const set = mergeModeDefinition(
+    { base: "other", default: "deny", hidden: false },
+    bottom,
+  );
+  assert.equal(set.base, "other");
+  assert.equal(set.default, "deny");
+  assert.equal(set.hidden, false);
 });

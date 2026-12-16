@@ -1,6 +1,6 @@
 /**
- * Built-in modes and bash rules, used when the config file is missing or
- * unusable. See README.md for what these modes allow.
+ * Built-in modes and bash rules, always defined. The config file's
+ * modes layer over these; see layerModeDefinitions in config.ts.
  */
 
 import {
@@ -97,7 +97,7 @@ const READONLY_BASH_GUARDS: GuardPolicy[] = [
   },
 ];
 
-const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
+export const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
   read: {
     default: "ask",
     tools: {
@@ -125,11 +125,7 @@ const DEFAULT_MODE_DEFINITIONS: Record<string, ModeDefinition> = {
 };
 
 function defaultModeConfig(): { mode: string; modes: ModesConfig } {
-  const built = buildModesConfig(DEFAULT_MODE_DEFINITIONS, "read", []);
-  if (built === undefined) {
-    throw new Error("built-in modes failed to resolve");
-  }
-  return built;
+  return buildModesConfig(DEFAULT_MODE_DEFINITIONS, "read", []);
 }
 
 export const DEFAULT_CONFIG: PermissionsConfig = {

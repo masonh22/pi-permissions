@@ -97,7 +97,11 @@ function bashArg(regex: string, policy: "allow" | "deny" | "ask") {
 function modeConfig(bash: Record<string, unknown>, groups?: Record<string, unknown>): unknown {
   return {
     mode: "read",
-    modes: { read: { default: "ask", tools: { bash: { policy: "ask", ...bash } } } },
+    modes: {
+      // No "base", so this read replaces the built-in read and only the
+      // bash rules a test supplies apply.
+      read: { default: "ask", tools: { bash: { policy: "ask", ...bash } } },
+    },
     ...(groups === undefined ? {} : { groups }),
   };
 }
