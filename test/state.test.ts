@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createPermissionsState, type PermissionsState } from "./state.ts";
+import { createPermissionsState, type PermissionsState } from "../extensions/state.ts";
 
 const CONFIG = {
   mode: "read",

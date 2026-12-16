@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { createAudit } from "./audit.ts";
-import type { GatedCall } from "./policy.ts";
+import { createAudit } from "../extensions/audit.ts";
+import type { GatedCall } from "../extensions/policy.ts";
 
 function auditWithEntries(): { audit: ReturnType<typeof createAudit>; entries: unknown[] } {
   const entries: unknown[] = [];

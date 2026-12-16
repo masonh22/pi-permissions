@@ -12,7 +12,7 @@ import {
   type ModeDefinition,
   type PolicyConfig,
   type ToolPolicy,
-} from "./policy.ts";
+} from "../extensions/policy.ts";
 
 const gitAllow = { path: "command", regex: /^git /, policy: "allow" } as const;
 const statusAsk = { path: "command", regex: /^git status$/, policy: "ask" } as const;

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { splitBashCall } from "./bash.ts";
-import { DEFAULT_CONFIG } from "./defaults.ts";
-import { decideCall } from "./policy.ts";
+import { splitBashCall } from "../extensions/bash.ts";
+import { DEFAULT_CONFIG } from "../extensions/defaults.ts";
+import { decideCall } from "../extensions/policy.ts";
 
 function decision(command: string): string {
   const split = splitBashCall({ toolName: "bash", input: { command } });

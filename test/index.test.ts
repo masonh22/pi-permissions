@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import permissionsExtension from "./index.ts";
+import permissionsExtension from "../extensions/index.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 

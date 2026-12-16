@@ -3,8 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { loadPermissionsConfig } from "./config.ts";
-import { DEFAULT_MODE_DEFINITIONS } from "./defaults.ts";
+import { loadPermissionsConfig } from "../extensions/config.ts";
+import { DEFAULT_MODE_DEFINITIONS } from "../extensions/defaults.ts";
 
 function bashArg(regex: string, policy: "allow" | "deny" | "ask") {
   return { path: "command", regex, policy };

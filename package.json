@@ -6,7 +6,7 @@
   "description": "Permission gating for pi tool calls",
   "license": "MIT",
   "scripts": {
-    "test": "node --test extensions/*.test.ts"
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "unbash": "^6.0.5"

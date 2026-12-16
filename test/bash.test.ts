@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { splitBashCall, splitBashCommand } from "./bash.ts";
+import { splitBashCall, splitBashCommand } from "../extensions/bash.ts";
 
 test("splits a pipeline into simple commands", () => {
   const split = splitBashCommand("git diff | head -n 10");
