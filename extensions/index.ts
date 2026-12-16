@@ -20,6 +20,10 @@ export default function permissionsExtension(pi: ExtensionAPI) {
     state.startSession(ctx);
   });
 
+  pi.on("session_shutdown", () => {
+    state.shutdownSession();
+  });
+
   pi.on("tool_call", (event, ctx) =>
     gateToolCall(event, ctx, {
       mode: state.activePolicy(),

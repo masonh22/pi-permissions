@@ -44,16 +44,38 @@ function denyCall(
   return deps.audit.denyCall(event, gated, source, deps.activeMode, reason);
 }
 
-function approvalRequest(event: ToolCallEvent, call: ToolCall): ApprovalRequest {
+function sessionPromptLabel(ctx: ExtensionContext): string | undefined {
+  try {
+    const name = ctx.sessionManager.getSessionName?.()?.trim();
+    if (name === undefined || name.length === 0) {
+      return undefined;
+    }
+    return name.replace(/:\s*/g, " ").replace(/\s+/g, " ");
+  } catch {
+    return undefined;
+  }
+}
+
+function approvalRequest(
+  event: ToolCallEvent,
+  call: ToolCall,
+  ctx: ExtensionContext,
+): ApprovalRequest {
+  const label = sessionPromptLabel(ctx);
+  const suffix = label === undefined ? "" : ` [${label}]`;
   const subject = call.subject;
   const parentSubject = call.parentSubject;
   if (subject === undefined || parentSubject === undefined) {
-    return { toolName: event.toolName, input: call.input };
+    return {
+      toolName: event.toolName,
+      input: call.input,
+      ...(label === undefined ? {} : { title: `Allow ${event.toolName}?${suffix}` }),
+    };
   }
   return {
     toolName: event.toolName,
     input: call.input,
-    title: `Allow \`${summarizeCommand(subject)}\`?`,
+    title: `Allow \`${summarizeCommand(subject)}\`?${suffix}`,
     showInput: false,
     note: `From \`${summarizeCommand(parentSubject)}\``,
   };
@@ -85,7 +107,7 @@ async function promptAsks(
     if (!ctx.hasUI) {
       return denyCall(event, gated, "no-ui", deps);
     }
-    const approval = await promptApproval(ctx, approvalRequest(event, gated.call));
+    const approval = await promptApproval(ctx, approvalRequest(event, gated.call, ctx));
     if (approval.action === "deny") {
       return denyCall(event, gated, "user", deps, approval.reason);
     }

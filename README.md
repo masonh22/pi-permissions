@@ -161,6 +161,17 @@ The active mode and any groups off their default level appear in the status
 row. pi reserves `shift+tab` for `app.thinking.cycle` unless `keybindings.json`
 rebinds that action.
 
+## Sessions in one process
+
+All sessions in a process share one permission state. The first session to
+start initializes the active mode and group levels from configuration. Sessions
+started while that state is active use the same mode and group levels, and
+changes made in any active session update all sessions immediately. The state
+is discarded when the last active session shuts down, so the next session
+starts fresh from configuration.
+
+Approval prompts include the session name when one is set.
+
 ## Built-in modes
 
 These modes are always defined: the loader layers the file's modes over them,

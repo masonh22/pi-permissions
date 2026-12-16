@@ -35,7 +35,11 @@ function createHarness(): { call: (name: string, event: unknown, ctx: unknown) =
   };
 }
 
-function createContext(hasUI: boolean, selectResult = "Allow") {
+function createContext(
+  hasUI: boolean,
+  selectResult = "Allow",
+  sessionName?: string,
+) {
   const prompts: string[] = [];
   const ctx = {
     hasUI,
@@ -51,6 +55,9 @@ function createContext(hasUI: boolean, selectResult = "Allow") {
         throw new Error("unexpected custom UI in test");
       },
     },
+    sessionManager: {
+      ...(sessionName === undefined ? {} : { getSessionName: () => sessionName }),
+    },
   };
   return { ctx, prompts };
 }
@@ -58,7 +65,11 @@ function createContext(hasUI: boolean, selectResult = "Allow") {
 async function runToolCall(
   config: unknown,
   command: string,
-  options: { hasUI?: boolean; selectResult?: string } = {},
+  options: {
+    hasUI?: boolean;
+    selectResult?: string;
+    sessionName?: string;
+  } = {},
 ): Promise<{ result: unknown; prompts: string[] }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-index-test-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -67,10 +78,16 @@ async function runToolCall(
     fs.writeFileSync(path.join(dir, "permissions.json"), JSON.stringify(config));
   }
 
-  const { ctx, prompts } = createContext(options.hasUI ?? true, options.selectResult);
+  const { ctx, prompts } = createContext(
+    options.hasUI ?? true,
+    options.selectResult,
+    options.sessionName,
+  );
   const harness = createHarness();
+  let started = false;
   try {
     await harness.call("session_start", {}, ctx);
+    started = true;
     const result = await harness.call(
       "tool_call",
       { type: "tool_call", toolName: "bash", toolCallId: "1", input: { command } },
@@ -78,6 +95,9 @@ async function runToolCall(
     );
     return { result, prompts };
   } finally {
+    if (started) {
+      await harness.call("session_shutdown", {}, ctx);
+    }
     if (previous === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
     } else {
@@ -226,4 +246,22 @@ test("a no-UI denial says approval was required but no UI was available", async 
     (result as { reason: string }).reason,
     "[permissions] This 'bash' call (mode: read, rule: bash) requires approval, but no interactive UI is available, so it was blocked. The call was not executed.",
   );
+});
+
+test("approval prompts include the session name label", async () => {
+  const { result, prompts } = await runToolCall(modeConfig({}), "echo hi", {
+    sessionName: "subagent: reviewer",
+  });
+  assert.equal(result, undefined);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].split("\n")[0], "Allow bash? [subagent reviewer]");
+});
+
+test("approval prompts use an unmodified session name label", async () => {
+  const { result, prompts } = await runToolCall(modeConfig({}), "echo hi", {
+    sessionName: "worker",
+  });
+  assert.equal(result, undefined);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].split("\n")[0], "Allow bash? [worker]");
 });
