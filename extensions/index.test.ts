@@ -51,9 +51,6 @@ function createContext(hasUI: boolean, selectResult = "Allow") {
         throw new Error("unexpected custom UI in test");
       },
     },
-    sessionManager: {
-      getBranch: () => [],
-    },
   };
   return { ctx, prompts };
 }

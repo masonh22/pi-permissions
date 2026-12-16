@@ -10,7 +10,7 @@ import { gateToolCall } from "./gate.ts";
 import { createPermissionsState } from "./state.ts";
 
 export default function permissionsExtension(pi: ExtensionAPI) {
-  const state = createPermissionsState(pi);
+  const state = createPermissionsState();
   const audit = createAudit(pi);
 
   registerAuditRenderer(pi);

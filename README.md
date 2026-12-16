@@ -158,8 +158,8 @@ individual commands.
 - `/permissions groups <name> <level>` sets a group level.
 
 The active mode and any groups off their default level appear in the status
-row and are restored when a session resumes. pi reserves `shift+tab` for
-`app.thinking.cycle` unless `keybindings.json` rebinds that action.
+row. pi reserves `shift+tab` for `app.thinking.cycle` unless `keybindings.json`
+rebinds that action.
 
 ## Built-in modes
 

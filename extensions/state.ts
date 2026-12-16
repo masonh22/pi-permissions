@@ -1,31 +1,17 @@
 /**
- * Active mode and group levels, their session persistence, and the status row.
+ * Active mode, group levels, and the status row.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadPermissionsConfig } from "./config.ts";
 import { DEFAULT_CONFIG } from "./defaults.ts";
 import {
-  isGroupLevel,
   type GroupLevel,
   type PermissionsConfig,
   type PolicyConfig,
 } from "./policy.ts";
 
-const MODE_ENTRY_TYPE = "permissions-mode";
-const GROUP_ENTRY_TYPE = "permissions-group";
 const STATUS_KEY = "permissions";
-
-interface PermissionModeEntry {
-  mode: string;
-  timestamp: string;
-}
-
-interface PermissionGroupEntry {
-  group: string;
-  level: GroupLevel;
-  timestamp: string;
-}
 
 export interface PermissionsState {
   readonly config: PermissionsConfig;
@@ -44,7 +30,7 @@ export interface PermissionsState {
   updateStatus(ctx: ExtensionContext): void;
 }
 
-export function createPermissionsState(pi: ExtensionAPI): PermissionsState {
+export function createPermissionsState(): PermissionsState {
   let config: PermissionsConfig = DEFAULT_CONFIG;
   let activeMode: string = config.mode;
   let groupLevels: Record<string, GroupLevel> = {};
@@ -60,34 +46,8 @@ export function createPermissionsState(pi: ExtensionAPI): PermissionsState {
     ctx.ui.setStatus(STATUS_KEY, status);
   };
 
-  const restoreMode = (ctx: ExtensionContext): string | undefined => {
-    const entry = ctx.sessionManager
-      .getBranch()
-      .findLast((e) => e.type === "custom" && e.customType === MODE_ENTRY_TYPE);
-    const mode = (entry?.data as PermissionModeEntry | undefined)?.mode;
-    return typeof mode === "string" && config.modes.resolved[mode] !== undefined
-      ? mode
-      : undefined;
-  };
-
-  const restoreGroupLevels = (ctx: ExtensionContext): void => {
-    for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type !== "custom" || entry.customType !== GROUP_ENTRY_TYPE) {
-        continue;
-      }
-      const data = entry.data as PermissionGroupEntry | undefined;
-      if (data && isGroupLevel(data.level) && Object.hasOwn(config.groups.definitions, data.group)) {
-        groupLevels[data.group] = data.level;
-      }
-    }
-  };
-
   const setMode = (name: string, ctx: ExtensionContext, notify = true): void => {
     activeMode = name;
-    pi.appendEntry(MODE_ENTRY_TYPE, {
-      mode: name,
-      timestamp: new Date().toISOString(),
-    } satisfies PermissionModeEntry);
     updateStatus(ctx);
     if (notify) {
       ctx.ui.notify(`permissions mode: ${name}`, "info");
@@ -101,11 +61,6 @@ export function createPermissionsState(pi: ExtensionAPI): PermissionsState {
     notify = true,
   ): void => {
     groupLevels[name] = level;
-    pi.appendEntry(GROUP_ENTRY_TYPE, {
-      group: name,
-      level,
-      timestamp: new Date().toISOString(),
-    } satisfies PermissionGroupEntry);
     updateStatus(ctx);
     if (notify) {
       ctx.ui.notify(`permissions group ${name}: ${level}`, "info");
@@ -135,11 +90,6 @@ export function createPermissionsState(pi: ExtensionAPI): PermissionsState {
     for (const name of config.groups.order) {
       groupLevels[name] = config.groups.definitions[name].default;
     }
-    const restored = restoreMode(ctx);
-    if (restored !== undefined) {
-      activeMode = restored;
-    }
-    restoreGroupLevels(ctx);
     updateStatus(ctx);
   };
 
