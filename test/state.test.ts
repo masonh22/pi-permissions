@@ -17,13 +17,13 @@ const CONFIG = {
   },
 };
 
-function withConfig(config: unknown, run: () => void): void {
+function withConfig(config: unknown, run: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-state-test-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   fs.writeFileSync(path.join(dir, "permissions.json"), JSON.stringify(config));
   try {
-    run();
+    run(dir);
   } finally {
     if (previous === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
@@ -39,11 +39,12 @@ interface SessionHarness {
   ctx: ExtensionContext;
 }
 
-function createSession(): SessionHarness {
+function createSession(cwd: string = process.cwd()): SessionHarness {
   const state = createPermissionsState();
   const ctx = {
     hasUI: true,
     mode: "rpc",
+    cwd,
     ui: {
       notify() {},
       setStatus() {},
@@ -78,6 +79,32 @@ test("all sessions share one process permission state", () => {
     } finally {
       child.state.shutdownSession();
       root.state.shutdownSession();
+    }
+  });
+});
+
+test("saveAlwaysAllowRule writes the requested mode, not the active mode", () => {
+  withConfig(CONFIG, (dir) => {
+    const projectDir = path.join(dir, "project");
+    fs.mkdirSync(projectDir);
+    const session = createSession(projectDir);
+    session.state.startSession(session.ctx);
+    try {
+      session.state.setMode("write", session.ctx, false);
+      const result = session.state.saveAlwaysAllowRule(
+        session.ctx,
+        "read",
+        "bash",
+        "^npm test$",
+      );
+      assert.deepEqual(result, { ok: true });
+      const parsed = JSON.parse(
+        fs.readFileSync(path.join(projectDir, ".pi", "permissions.json"), "utf8"),
+      );
+      assert.equal(parsed.modes.read.tools.bash.args[0].regex, "^npm test$");
+      assert.equal(parsed.modes.write, undefined);
+    } finally {
+      session.state.shutdownSession();
     }
   });
 });

@@ -20,8 +20,8 @@ function bashArg(policy: Decision, regex: RegExp): ArgPolicy {
 
 /**
  * Bash arg rules for the built-in modes. Each rule sees one simple command
- * of a split command line. Denies come first, then asks, then allows, because
- * rules are first-match-wins.
+ * of a split command line. Deny rules are evaluated first, then ask and
+ * allow rules in listed order.
  */
 const READONLY_BASH_ARGS: ArgPolicy[] = [
   bashArg("deny", /(^|[|;&]\s*)(mkfs\w*|dd\s+if=)/),

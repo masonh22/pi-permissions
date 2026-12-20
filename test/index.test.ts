@@ -35,65 +35,91 @@ function createHarness(): { call: (name: string, event: unknown, ctx: unknown) =
   };
 }
 
+interface SessionOptions {
+  config?: unknown;
+  hasUI?: boolean;
+  selections?: string[];
+  sessionName?: string;
+}
+
+interface Session {
+  cwd: string;
+  prompts: string[];
+  choices: string[][];
+  notifications: string[];
+  callBash(command: string): Promise<unknown>;
+}
+
 function createContext(
-  hasUI: boolean,
-  selectResult = "Allow",
-  sessionName?: string,
+  cwd: string,
+  options: SessionOptions,
+  prompts: string[],
+  choices: string[][],
+  notifications: string[],
 ) {
-  const prompts: string[] = [];
-  const ctx = {
-    hasUI,
+  const selections = [...(options.selections ?? ["Allow"])];
+  return {
+    hasUI: options.hasUI ?? true,
     mode: "rpc",
+    cwd,
     ui: {
-      notify() {},
+      notify(message: string) {
+        notifications.push(message);
+      },
       setStatus() {},
-      async select(message: string) {
+      async select(message: string, items: string[]) {
         prompts.push(message);
-        return selectResult;
+        choices.push([...items]);
+        return selections.shift();
       },
       async custom() {
         throw new Error("unexpected custom UI in test");
       },
     },
     sessionManager: {
-      ...(sessionName === undefined ? {} : { getSessionName: () => sessionName }),
+      ...(options.sessionName === undefined
+        ? {}
+        : { getSessionName: () => options.sessionName }),
     },
   };
-  return { ctx, prompts };
 }
 
-async function runToolCall(
-  config: unknown,
-  command: string,
-  options: {
-    hasUI?: boolean;
-    selectResult?: string;
-    sessionName?: string;
-  } = {},
-): Promise<{ result: unknown; prompts: string[] }> {
+async function withSession(
+  options: SessionOptions,
+  run: (session: Session) => Promise<void>,
+): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-index-test-"));
+  const agentDir = path.join(dir, "agent");
+  const cwd = path.join(dir, "project");
+  fs.mkdirSync(agentDir);
+  fs.mkdirSync(cwd);
   const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
-  if (config !== undefined) {
-    fs.writeFileSync(path.join(dir, "permissions.json"), JSON.stringify(config));
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  if (options.config !== undefined) {
+    fs.writeFileSync(path.join(agentDir, "permissions.json"), JSON.stringify(options.config));
   }
 
-  const { ctx, prompts } = createContext(
-    options.hasUI ?? true,
-    options.selectResult,
-    options.sessionName,
-  );
+  const prompts: string[] = [];
+  const choices: string[][] = [];
+  const notifications: string[] = [];
+  const ctx = createContext(cwd, options, prompts, choices, notifications);
   const harness = createHarness();
   let started = false;
   try {
     await harness.call("session_start", {}, ctx);
     started = true;
-    const result = await harness.call(
-      "tool_call",
-      { type: "tool_call", toolName: "bash", toolCallId: "1", input: { command } },
-      ctx,
-    );
-    return { result, prompts };
+    await run({
+      cwd,
+      prompts,
+      choices,
+      notifications,
+      callBash: (command: string) =>
+        harness.call(
+          "tool_call",
+          { type: "tool_call", toolName: "bash", toolCallId: "1", input: { command } },
+          ctx,
+        ),
+    });
   } finally {
     if (started) {
       await harness.call("session_shutdown", {}, ctx);
@@ -105,6 +131,32 @@ async function runToolCall(
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function runToolCall(
+  config: unknown,
+  command: string,
+  options: {
+    hasUI?: boolean;
+    selectResult?: string;
+    sessionName?: string;
+  } = {},
+): Promise<{ result: unknown; prompts: string[] }> {
+  let result: unknown;
+  let prompts: string[] = [];
+  await withSession(
+    {
+      config,
+      hasUI: options.hasUI,
+      selections: [options.selectResult ?? "Allow"],
+      sessionName: options.sessionName,
+    },
+    async (session) => {
+      result = await session.callBash(command);
+      prompts = session.prompts;
+    },
+  );
+  return { result, prompts };
 }
 
 function bashArg(regex: string, policy: "allow" | "deny" | "ask") {
@@ -264,4 +316,115 @@ test("approval prompts use an unmodified session name label", async () => {
   assert.equal(result, undefined);
   assert.equal(prompts.length, 1);
   assert.equal(prompts[0].split("\n")[0], "Allow bash? [worker]");
+});
+
+test("non-TUI always allow saves the rule and allows later calls without prompting", async () => {
+  await withSession({ selections: ["Always allow"] }, async (session) => {
+    assert.equal(await session.callBash("npm test"), undefined);
+    assert.equal(session.prompts.length, 1);
+    assert.deepEqual(session.choices[0], ["Allow", "Always allow", "Deny"]);
+
+    const file = path.join(session.cwd, ".pi", "permissions.json");
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.modes.read.base, "read");
+    assert.deepEqual(parsed.modes.read.tools.bash.args, [
+      { path: "command", regex: "^npm test$", policy: "allow" },
+    ]);
+
+    assert.equal(await session.callBash("npm test"), undefined);
+    assert.equal(session.prompts.length, 1);
+  });
+});
+
+test("always allow saves only the prompted simple command", async () => {
+  await withSession({ selections: ["Always allow"] }, async (session) => {
+    assert.equal(await session.callBash("npm test && echo hi"), undefined);
+    const file = path.join(session.cwd, ".pi", "permissions.json");
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.modes.read.tools.bash.args[0].regex, "^npm test$");
+  });
+});
+
+test("always allow saves a truncated prefix for a long command", async () => {
+  await withSession({ selections: ["Always allow"] }, async (session) => {
+    const command =
+      "npm run build -- --filter /very/long/path/to/some/project/package/name";
+    assert.equal(await session.callBash(command), undefined);
+    const file = path.join(session.cwd, ".pi", "permissions.json");
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(
+      parsed.modes.read.tools.bash.args[0].regex,
+      "^npm run build -- --filter .*",
+    );
+  });
+});
+
+test("always allow skips later pending split asks that match the saved rule", async () => {
+  await withSession({ selections: ["Always allow"] }, async (session) => {
+    const command =
+      "npm run build -- --filter /very/long/path/to/some/project/package/one && npm run build -- --filter /very/long/path/to/some/project/package/two";
+    assert.equal(await session.callBash(command), undefined);
+    assert.equal(session.prompts.length, 1);
+  });
+});
+
+test("an always-allow prefix rule does not override deny rules", async () => {
+  await withSession({ selections: ["Always allow"] }, async (session) => {
+    const longArg = "a".repeat(45);
+    assert.equal(await session.callBash(`echo ${longArg} > tmpfile`), undefined);
+    const result = await session.callBash(`echo ${longArg} > .env`);
+    assert.match((result as { reason: string }).reason, /denied/);
+  });
+});
+
+test("always allow is hidden for group-claimed tools", async () => {
+  await withSession(
+    {
+      config: {
+        mode: "read",
+        modes: {
+          read: { default: "ask", tools: { bash: { policy: "ask" } } },
+        },
+        groups: { shell: { tools: ["bash"], default: "ask" } },
+      },
+    },
+    async (session) => {
+      assert.equal(await session.callBash("npm test"), undefined);
+      assert.deepEqual(session.choices[0], ["Allow", "Deny"]);
+      assert.equal(fs.existsSync(path.join(session.cwd, ".pi", "permissions.json")), false);
+    },
+  );
+});
+
+test("always allow is hidden for a guard ask", async () => {
+  await withSession(
+    {
+      config: {
+        mode: "read",
+        modes: {
+          read: {
+            default: "ask",
+            tools: {
+              bash: {
+                policy: "ask",
+                guards: [{ path: "command", regex: ".*", policy: "ask" }],
+              },
+            },
+          },
+        },
+      },
+    },
+    async (session) => {
+      assert.equal(await session.callBash("npm test"), undefined);
+      assert.deepEqual(session.choices[0], ["Allow", "Deny"]);
+    },
+  );
+});
+
+test("always allow is hidden when the command is too long to truncate safely", async () => {
+  await withSession({}, async (session) => {
+    const longName = `${"a".repeat(51)} arg`;
+    assert.equal(await session.callBash(longName), undefined);
+    assert.deepEqual(session.choices[0], ["Allow", "Deny"]);
+  });
 });

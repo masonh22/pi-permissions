@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { splitBashCall, splitBashCommand } from "../extensions/bash.ts";
+import {
+  buildAlwaysAllowRegex,
+  splitBashCall,
+  splitBashCommand,
+} from "../extensions/bash.ts";
 
 test("splits a pipeline into simple commands", () => {
   const split = splitBashCommand("git diff | head -n 10");
@@ -43,4 +47,35 @@ test("marks a shell that reads stdin as a denial", () => {
 test("the bash adapter returns no calls for comments", () => {
   const split = splitBashCall({ toolName: "bash", input: { command: "# just a comment" } });
   assert.deepEqual(split, { calls: [] });
+});
+
+test("builds exact always-allow regexes for short commands", () => {
+  assert.equal(buildAlwaysAllowRegex("npm test"), "^npm test$");
+  assert.equal(buildAlwaysAllowRegex("npm run foo.bar"), "^npm run foo\\.bar$");
+});
+
+test("truncates long always-allow commands at complete argument boundaries", () => {
+  const regex = buildAlwaysAllowRegex(
+    "cargo run --bin foo -- /very/long/path/to/file/that/goes/past/fifty/characters.txt --arg=x",
+  );
+  assert.equal(regex, "^cargo run --bin foo -- .*");
+  assert.ok(new RegExp(regex!).test(
+    "cargo run --bin foo -- /very/long/path/to/file/that/goes/past/fifty/characters.txt --arg=x",
+  ));
+});
+
+test("does not cut an always-allow prefix inside a quoted argument", () => {
+  const regex = buildAlwaysAllowRegex(
+    'echo "a very long quoted string argument that goes past the limit"',
+  );
+  assert.equal(regex, "^echo .*");
+});
+
+test("hides always allow when no safe prefix exists or for heredocs", () => {
+  assert.equal(
+    buildAlwaysAllowRegex("averyveryveryveryveryveryveryveryveryveryverylongcommandname arg"),
+    undefined,
+  );
+  assert.equal(buildAlwaysAllowRegex("cat <<EOF\nhello\nEOF"), undefined);
+  assert.equal(buildAlwaysAllowRegex("echo hi\necho bye"), undefined);
 });

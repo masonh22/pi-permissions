@@ -31,6 +31,7 @@ export default function permissionsExtension(pi: ExtensionAPI) {
       activeMode: state.activeMode,
       groupLevels: state.groupLevels,
       audit,
+      saveAlwaysAllowRule: state.saveAlwaysAllowRule,
     }),
   );
 }

@@ -4,9 +4,15 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadPermissionsConfig } from "./config.ts";
+import {
+  loadPermissionsConfig,
+  projectPermissionsConfigPath,
+  writeAlwaysAllowRule,
+  type AlwaysAllowSaveResult,
+} from "./config.ts";
 import { DEFAULT_CONFIG } from "./defaults.ts";
 import {
+  resolveModePolicy,
   type GroupLevel,
   type PermissionsConfig,
   type PolicyConfig,
@@ -78,6 +84,12 @@ export interface PermissionsState {
   ): void;
   cycleMode(ctx: ExtensionContext): void;
   updateStatus(ctx: ExtensionContext): void;
+  saveAlwaysAllowRule(
+    ctx: ExtensionContext,
+    modeName: string,
+    toolName: string,
+    regex: string,
+  ): AlwaysAllowSaveResult;
 }
 
 export function createPermissionsState(): PermissionsState {
@@ -166,15 +178,18 @@ export function createPermissionsState(): PermissionsState {
     setMode(cycle[(index + 1) % cycle.length], ctx);
   };
 
-  const startSession = (ctx: ExtensionContext): void => {
-    cleanupSession();
-    currentCtx = ctx;
-
+  const loadConfig = (ctx: ExtensionContext): void => {
     const loaded = loadPermissionsConfig(ctx.cwd);
     config = loaded.config;
     for (const error of loaded.errors) {
       ctx.ui.notify(`permissions: ${error}`, "warning");
     }
+  };
+
+  const startSession = (ctx: ExtensionContext): void => {
+    cleanupSession();
+    currentCtx = ctx;
+    loadConfig(ctx);
 
     const processState = getProcessPermissions();
     if (processState.activeSessions === 0) {
@@ -190,6 +205,33 @@ export function createPermissionsState(): PermissionsState {
     sessionActive = true;
     attachListener(activeShared);
     updateStatus(ctx);
+  };
+
+  const saveAlwaysAllowRule = (
+    ctx: ExtensionContext,
+    modeName: string,
+    toolName: string,
+    regex: string,
+  ): AlwaysAllowSaveResult => {
+    const modeConfig = config.modes.resolved[modeName];
+    if (modeConfig === undefined) {
+      return { ok: false, error: `mode "${modeName}" is not defined` };
+    }
+    const resolved = resolveModePolicy(toolName, modeConfig);
+    const toolPolicy = resolved?.entry.policy ?? modeConfig.default;
+    const result = writeAlwaysAllowRule(
+      projectPermissionsConfigPath(ctx.cwd),
+      modeName,
+      toolName,
+      toolPolicy,
+      regex,
+    );
+    if (!result.ok) {
+      return result;
+    }
+    loadConfig(ctx);
+    updateStatus(ctx);
+    return { ok: true };
   };
 
   const shutdownSession = (): void => {
@@ -213,5 +255,6 @@ export function createPermissionsState(): PermissionsState {
     setGroupLevel,
     cycleMode,
     updateStatus,
+    saveAlwaysAllowRule,
   };
 }

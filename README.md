@@ -68,8 +68,10 @@ present, and is kept when absent. Invalid entries are reported and dropped.
 `mode` names the mode a session starts in; when unset, the first defined mode
 is used. A mode can inherit from another mode with `base`. Values set in a
 mode replace the base's, except `args` and `guards`, which are concatenated
-with the mode's own rules first. A `hidden` mode is left out of the shift+tab
-cycle but can still be selected by name.
+with the mode's own rules first. Deny rules evaluate before ask and allow
+rules, so a mode's allow rule does not override an inherited deny rule. A
+`hidden` mode is left out of the shift+tab cycle but can still be selected
+by name.
 
 A file mode whose `base` names the mode itself inherits the mode of that name
 below it (the built-in mode, or the agent file's mode for a project entry).
@@ -98,8 +100,9 @@ from the lower mode's own base, if it has one.
 ```
 
 Here `read` keeps the built-in tool entries and bash rules, and its
-`npm test` rule is tested before the built-in bash rules. `strict-read` is a
-new mode, so it starts from an empty definition.
+`npm test` rule is tested before the built-in ask and allow rules. Built-in
+deny rules still evaluate first. `strict-read` is a new mode, so it starts
+from an empty definition.
 
 A file mode that repeats a name below it without naming itself in `base`
 replaces that mode outright. Naming the mode itself in `base` when no mode of
@@ -115,16 +118,21 @@ file `read` that inherits its built-in adds its rules to `write` as well.
 A tool entry has a `policy` of `allow`, `ask`, or `deny`, and optional `args`
 and `guards` rules.
 
-- `args` rules decide a call; the first matching rule wins.
+- `args` rules decide a call. Loading and merging sort deny rules first,
+  preserving the listed order within each policy. The first matching rule
+  wins.
 - `guards` rules can only deny or ask, and see the input before a bash split.
+  Deny guards are sorted before ask guards.
 - `path` is a dot path into the tool input; an empty path matches the whole
   input as JSON.
 - `regex` matches the value at that path without anchoring.
 
 Exact tool names win over wildcards; wildcard entries are tested in order and
-the first match wins. Within the matched entry, `args` rules are tested in
-order, then the entry's `policy` applies. When nothing matches, the mode's
-`default` applies.
+the first match wins. Within the matched entry, all `args` deny rules are
+tested first, then the remaining `args` rules are tested in order, then the
+entry's `policy` applies. When nothing matches, the mode's `default` applies.
+An allow or ask rule cannot override a deny rule in the same merged entry;
+to remove an inherited deny rule, shadow the mode definition.
 
 ### Groups
 
@@ -152,7 +160,9 @@ reads its script from stdin, such as `curl ... | sh`.
 
 For a split call, any denied command blocks the call before any prompt. A
 guard ask prompts once for the whole line and suppresses asks for the
-individual commands.
+individual commands. Approval prompts for bash commands also offer
+"Always allow", which adds an allow rule for the prompted command to the
+project permissions file for the current mode.
 
 ## Controls
 

@@ -5,7 +5,8 @@
 
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import type { Audit, AuditSource, BlockResult } from "./audit.ts";
-import { splitBashCall } from "./bash.ts";
+import { buildAlwaysAllowRegex, splitBashCall } from "./bash.ts";
+import type { AlwaysAllowSaveResult } from "./config.ts";
 import { promptApproval, type ApprovalRequest } from "./prompt.ts";
 import {
   decideCall,
@@ -32,6 +33,12 @@ export interface GateDependencies {
   activeMode: string;
   groupLevels: Record<string, GroupLevel>;
   audit: Audit;
+  saveAlwaysAllowRule(
+    ctx: ExtensionContext,
+    modeName: string,
+    toolName: string,
+    regex: string,
+  ): AlwaysAllowSaveResult;
 }
 
 function denyCall(
@@ -94,22 +101,65 @@ function denyFirst(
   return denyCall(event, rejected, "policy", deps);
 }
 
+function matchesAlwaysAllow(call: ToolCall, regexes: RegExp[]): boolean {
+  if (regexes.length === 0) {
+    return false;
+  }
+  if (typeof call.input !== "object" || call.input === null) {
+    return false;
+  }
+  const command = (call.input as { command?: unknown }).command;
+  return (
+    typeof command === "string" && regexes.some((regex) => regex.test(command))
+  );
+}
+
 async function promptAsks(
   event: ToolCallEvent,
   calls: GatedCall[],
   ctx: ExtensionContext,
   deps: GateDependencies,
+  allowAlways = false,
 ): Promise<BlockResult | undefined> {
+  const savedAlwaysAllow: RegExp[] = [];
   for (const gated of calls) {
     if (gated.policy.decision !== "ask") {
+      continue;
+    }
+    if (
+      event.toolName === "bash" && matchesAlwaysAllow(gated.call, savedAlwaysAllow)
+    ) {
       continue;
     }
     if (!ctx.hasUI) {
       return denyCall(event, gated, "no-ui", deps);
     }
-    const approval = await promptApproval(ctx, approvalRequest(event, gated.call, ctx));
+    const request = approvalRequest(event, gated.call, ctx);
+    if (allowAlways && event.toolName === "bash" && gated.call.subject !== undefined) {
+      const regex = buildAlwaysAllowRegex(gated.call.subject);
+      if (regex !== undefined) {
+        request.alwaysAllowRegex = regex;
+      }
+    }
+    const approval = await promptApproval(ctx, request);
     if (approval.action === "deny") {
       return denyCall(event, gated, "user", deps, approval.reason);
+    }
+    if (approval.action === "always-allow") {
+      const saved = deps.saveAlwaysAllowRule(
+        ctx,
+        deps.activeMode,
+        event.toolName,
+        approval.regex,
+      );
+      if (!saved.ok) {
+        ctx.ui.notify(
+          `permissions: could not save always-allow rule: ${saved.error}`,
+          "warning",
+        );
+      } else {
+        savedAlwaysAllow.push(new RegExp(approval.regex));
+      }
     }
   }
   return undefined;
@@ -179,7 +229,13 @@ async function gateSplitCall(
   if (guard?.policy.decision === "ask") {
     return promptAsks(event, [guard], ctx, deps);
   }
-  return promptAsks(event, children, ctx, deps);
+  return promptAsks(
+    event,
+    children,
+    ctx,
+    deps,
+    resolved.group === undefined,
+  );
 }
 
 /** Returns a block result when the call is denied; undefined lets it run. */

@@ -1,6 +1,7 @@
 /**
- * Approval prompt for a tool call. TUI mode renders a custom Allow/Deny
- * dialog with an optional denial reason; other UI modes use a plain select.
+ * Approval prompt for a tool call. TUI mode renders a custom Allow/Always
+ * allow/Deny dialog with a denial reason and regex editor; other UI modes
+ * use a plain select.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -12,19 +13,26 @@ import {
 } from "@earendil-works/pi-tui";
 import { describeInput } from "./tool-input.ts";
 
-export type Approval = { action: "allow" } | { action: "deny"; reason?: string };
+export type Approval =
+  | { action: "allow" }
+  | { action: "always-allow"; regex: string }
+  | { action: "deny"; reason?: string };
 
 /** One selectable option in the dialog. */
 interface PermissionOption {
   label: string;
-  action: "allow" | "deny";
+  action: "allow" | "always-allow" | "deny";
 }
 
 /** Options shown in the dialog, in display order. */
-const OPTIONS: PermissionOption[] = [
-  { label: "Allow", action: "allow" },
-  { label: "Deny", action: "deny" },
-];
+function optionsFor(request: ApprovalRequest): PermissionOption[] {
+  const options: PermissionOption[] = [{ label: "Allow", action: "allow" }];
+  if (request.alwaysAllowRegex !== undefined) {
+    options.push({ label: "Always allow", action: "always-allow" });
+  }
+  options.push({ label: "Deny", action: "deny" });
+  return options;
+}
 
 /** Returns whether data is one printable character. */
 function isPrintable(data: string): boolean {
@@ -63,6 +71,8 @@ export interface ApprovalRequest {
   showInput?: boolean;
   /** Optional line under the argument, naming the command line the prompt covers. */
   note?: string;
+  /** Default regex for an "Always allow" option; omitted when it is unavailable. */
+  alwaysAllowRegex?: string;
 }
 
 /** Ask the user to approve or deny a tool call. */
@@ -73,6 +83,7 @@ export async function promptApproval(
   const title = request.title ?? `Allow ${request.toolName}?`;
   const inputDescription =
     request.showInput === false ? null : describeInput(request.toolName, request.input);
+  const options = optionsFor(request);
 
   if (ctx.mode !== "tui") {
     // Fallback for other UI modes: plain select dialog, no reason field.
@@ -83,11 +94,17 @@ export async function promptApproval(
     if (request.note !== undefined) {
       message += `\n\n${request.note}`;
     }
-    const choice = await ctx.ui.select(message, [
-      "Allow",
-      "Deny",
-    ]);
-    return choice === "Allow" ? { action: "allow" } : { action: "deny" };
+    const choice = await ctx.ui.select(
+      message,
+      options.map((option) => option.label),
+    );
+    if (choice === "Allow") {
+      return { action: "allow" };
+    }
+    if (choice === "Always allow" && request.alwaysAllowRegex !== undefined) {
+      return { action: "always-allow", regex: request.alwaysAllowRegex };
+    }
+    return { action: "deny" };
   }
 
   const result = await ctx.ui.custom<Approval | null>((tui, theme, keybindings, done) => {
@@ -96,7 +113,8 @@ export async function promptApproval(
       titleLines.push(...inputDescription.split("\n"));
     }
     let optionIndex = 0;
-    let editMode = false;
+    let editMode: "deny" | "always-allow" | null = null;
+    let errorMessage: string | undefined;
     let cachedLines: string[] | undefined;
 
     const editorTheme: EditorTheme = {
@@ -112,6 +130,23 @@ export async function promptApproval(
     const editor = new Editor(tui, editorTheme);
 
     editor.onSubmit = (value) => {
+      if (editMode === "always-allow") {
+        const regex = value.trim();
+        if (regex === "") {
+          errorMessage = "Regex cannot be empty";
+          refresh();
+          return;
+        }
+        try {
+          new RegExp(regex);
+        } catch (err) {
+          errorMessage = `Invalid regex: ${err instanceof Error ? err.message : String(err)}`;
+          refresh();
+          return;
+        }
+        done({ action: "always-allow", regex });
+        return;
+      }
       const reason = value.trim();
       done({ action: "deny", reason: reason || undefined });
     };
@@ -122,15 +157,17 @@ export async function promptApproval(
     };
 
     function handleInput(data: string): void {
-      if (editMode) {
-        // While typing a reason, everything goes to the editor except the
-        // select cancel key(s), which return to the options.
+      if (editMode !== null) {
+        // While editing, everything goes to the editor except the select
+        // cancel key(s), which return to the options.
         if (keybindings.matches(data, "tui.select.cancel")) {
-          editMode = false;
+          editMode = null;
+          errorMessage = undefined;
           editor.setText("");
           refresh();
           return;
         }
+        errorMessage = undefined;
         editor.handleInput(data);
         refresh();
         return;
@@ -145,7 +182,7 @@ export async function promptApproval(
         return;
       }
       if (keybindings.matches(data, "tui.select.down")) {
-        optionIndex = Math.min(OPTIONS.length - 1, optionIndex + 1);
+        optionIndex = Math.min(options.length - 1, optionIndex + 1);
         refresh();
         return;
       }
@@ -164,15 +201,17 @@ export async function promptApproval(
       // Number keys select and submit the matching option directly.
       if (isOptionDigit(data)) {
         const index = data.charCodeAt(0) - "1".charCodeAt(0);
-        if (index < OPTIONS.length) {
+        if (index < options.length) {
           submit(index);
         }
         return;
       }
 
       // Start typing a reason directly while a deny option is highlighted.
-      if (OPTIONS[optionIndex].action === "deny" && isPrintable(data)) {
-        editMode = true;
+      if (options[optionIndex].action === "deny" && isPrintable(data)) {
+        editMode = "deny";
+        errorMessage = undefined;
+        editor.setText("");
         editor.handleInput(data);
         refresh();
       }
@@ -180,9 +219,14 @@ export async function promptApproval(
 
     /** Submit an option by index. Denials via shortcut carry no reason. */
     function submit(index: number): void {
-      const action = OPTIONS[index].action;
+      const action = options[index].action;
       if (action === "deny") {
         done({ action: "deny" });
+      } else if (action === "always-allow") {
+        editMode = "always-allow";
+        errorMessage = undefined;
+        editor.setText(request.alwaysAllowRegex ?? "");
+        refresh();
       } else {
         done({ action: "allow" });
       }
@@ -208,31 +252,41 @@ export async function promptApproval(
       }
       lines.push("");
 
-      for (let i = 0; i < OPTIONS.length; i++) {
+      for (let i = 0; i < options.length; i++) {
         const selected = i === optionIndex;
-        const editing = OPTIONS[i].action === "deny" && editMode;
+        const action = options[i].action;
+        const editing = editMode === action;
         const prefix = selected ? theme.fg("accent", "> ") : "  ";
-        const label = `${i + 1}. ${OPTIONS[i].label}${editing ? " (reason below)" : ""}`;
+        const suffix = editing ? (action === "deny" ? " (reason below)" : " (regex below)") : "";
+        const label = `${i + 1}. ${options[i].label}${suffix}`;
         const color = selected || editing ? "accent" : "text";
         wrappedWithPrefix(lines, prefix, theme.fg(color, label), w);
       }
 
-      if (editMode) {
+      if (editMode !== null) {
         lines.push("");
-        wrappedWithPrefix(lines, " ", theme.fg("muted", "Reason (optional):"), w);
+        const editorLabel = editMode === "deny" ? "Reason (optional):" : "Rule regex:";
+        wrappedWithPrefix(lines, " ", theme.fg("muted", editorLabel), w);
         for (const line of editor.render(Math.max(1, w - 2))) {
           lines.push(` ${line}`);
+        }
+        if (editMode === "always-allow" && errorMessage !== undefined) {
+          wrappedWithPrefix(lines, " ", theme.fg("error", errorMessage), w);
         }
       }
 
       lines.push("");
-      if (editMode) {
-        wrappedWithPrefix(lines, " ", theme.fg("dim", "Enter to deny - Esc to go back"), w);
+      if (editMode !== null) {
+        const help = editMode === "deny"
+          ? "Enter to deny - Esc to go back"
+          : "Enter to save - Esc to go back";
+        wrappedWithPrefix(lines, " ", theme.fg("dim", help), w);
       } else {
+        const digits = options.map((_, index) => index + 1).join("/");
         wrappedWithPrefix(
           lines,
           " ",
-          theme.fg("dim", "1/2 or Enter select - type on Deny for a reason - Esc denies"),
+          theme.fg("dim", `${digits} or Enter select - type on Deny for a reason - Esc denies`),
           w,
         );
       }

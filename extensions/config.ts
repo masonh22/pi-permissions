@@ -13,6 +13,7 @@ import {
   EMPTY_GROUPS,
   GROUP_LEVELS,
   buildModesConfig,
+  denyRulesFirst,
   isGroupLevel,
   mergeModeDefinition,
   toolPatternRegex,
@@ -28,6 +29,10 @@ import {
 } from "./policy.ts";
 
 const DECISIONS: readonly Decision[] = ["allow", "ask", "deny"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export function permissionsConfigPath(): string {
   return path.join(getAgentDir(), "permissions.json");
@@ -59,7 +64,7 @@ function parseRegex(value: unknown, errors: string[], where: string): RegExp | u
 }
 
 function parseArgPolicy(value: unknown, errors: string[], where: string): ArgPolicy | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
   }
@@ -106,7 +111,7 @@ function parseGuardPolicy(
   errors: string[],
   where: string,
 ): GuardPolicy | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
   }
@@ -163,8 +168,8 @@ function parseRuleSets(entry: Record<string, unknown>, errors: string[], where: 
   }
 
   return {
-    ...(args.length > 0 ? { args } : {}),
-    ...(guards === undefined ? {} : { guards }),
+    ...(args.length > 0 ? { args: denyRulesFirst(args) } : {}),
+    ...(guards === undefined ? {} : { guards: denyRulesFirst(guards) }),
   };
 }
 
@@ -175,7 +180,7 @@ function parseToolPolicy(
   prefix: string,
 ): ToolPolicy | undefined {
   const where = `${prefix}tools["${tool}"]`;
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
   }
@@ -210,7 +215,7 @@ function parseToolPatterns(value: unknown, errors: string[], where: string): Too
 
 function parseGroupDefinition(name: string, value: unknown, errors: string[], label: string): GroupDefinition | undefined {
   const where = `${label}: groups["${name}"]`;
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
   }
@@ -267,7 +272,7 @@ function parseGroupDefinition(name: string, value: unknown, errors: string[], la
 }
 
 function parseGroups(value: unknown, errors: string[], label: string): GroupsConfig {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${label}: "groups" must be an object keyed by group name`);
     return EMPTY_GROUPS;
   }
@@ -288,7 +293,7 @@ function parseGroups(value: unknown, errors: string[], label: string): GroupsCon
 
 function parseModeDefinition(name: string, value: unknown, errors: string[], label: string): ModeDefinition | undefined {
   const where = whereMode(name, label);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
   }
@@ -316,7 +321,7 @@ function parseModeDefinition(name: string, value: unknown, errors: string[], lab
     }
   }
   if (entry.tools !== undefined) {
-    if (typeof entry.tools !== "object" || entry.tools === null || Array.isArray(entry.tools)) {
+    if (!isRecord(entry.tools)) {
       errors.push(`${where}: "tools" must be an object keyed by tool name`);
     } else {
       const tools: Record<string, ToolPolicy> = {};
@@ -400,7 +405,7 @@ function parsePermissionsFile(file: string, label: string, errors: string[]): Pa
     return undefined;
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     errors.push(`${label}: top level must be an object`);
     return undefined;
   }
@@ -411,7 +416,7 @@ function parsePermissionsFile(file: string, label: string, errors: string[]): Pa
   let hasModes = false;
   const modes: Record<string, unknown> = {};
   if (root.modes !== undefined) {
-    if (typeof root.modes !== "object" || root.modes === null || Array.isArray(root.modes)) {
+    if (!isRecord(root.modes)) {
       errors.push(`${label}: "modes" must be an object keyed by mode name`);
     } else {
       hasModes = true;
@@ -446,6 +451,116 @@ function parsePermissionsFile(file: string, label: string, errors: string[]): Pa
     errors.push(`${label}: no usable modes; using the modes below this file`);
   }
   return { mode, groups, definitions };
+}
+
+export type AlwaysAllowSaveResult = { ok: true } | { ok: false; error: string };
+
+class RuleWriteError extends Error {}
+
+function childObject(
+  parent: Record<string, unknown>,
+  key: string,
+  error: string,
+  initial: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const value = parent[key];
+  if (value === undefined) {
+    parent[key] = initial;
+    return initial;
+  }
+  if (!isRecord(value)) {
+    throw new RuleWriteError(error);
+  }
+  return value;
+}
+
+function childArray(
+  parent: Record<string, unknown>,
+  key: string,
+  error: string,
+): unknown[] {
+  const value = parent[key];
+  if (value === undefined) {
+    const created: unknown[] = [];
+    parent[key] = created;
+    return created;
+  }
+  if (!Array.isArray(value)) {
+    throw new RuleWriteError(error);
+  }
+  return value;
+}
+
+/**
+ * Add an allow arg rule for one tool to the project permissions file.
+ * Creates the file, mode, and tool entry when missing. A new mode entry
+ * uses "base": modeName so it inherits the existing mode definition.
+ */
+export function writeAlwaysAllowRule(
+  file: string,
+  modeName: string,
+  toolName: string,
+  toolPolicy: Decision,
+  regex: string,
+): AlwaysAllowSaveResult {
+  try {
+    new RegExp(regex);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `invalid regex (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+
+  let root: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isRecord(parsed)) {
+      return { ok: false, error: "project permissions file top level must be an object" };
+    }
+    root = parsed;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: message };
+    }
+  }
+
+  try {
+    const modes = childObject(root, "modes", '"modes" must be an object keyed by mode name');
+    const modeEntry = childObject(
+      modes,
+      modeName,
+      `mode "${modeName}" must be an object`,
+      { base: modeName },
+    );
+    const tools = childObject(modeEntry, "tools", `mode "${modeName}" tools must be an object`);
+    const toolEntry = childObject(
+      tools,
+      toolName,
+      `tool "${toolName}" entry must be an object`,
+      { policy: toolPolicy },
+    );
+    if (toolEntry.policy === undefined) {
+      toolEntry.policy = toolPolicy;
+    }
+    const args = childArray(toolEntry, "args", `tool "${toolName}" args must be an array`);
+    args.unshift({ path: "command", regex, policy: "allow" });
+  } catch (err) {
+    if (err instanceof RuleWriteError) {
+      return { ok: false, error: err.message };
+    }
+    throw err;
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(root, null, 2)}\n`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: message };
+  }
+  return { ok: true };
 }
 
 /**

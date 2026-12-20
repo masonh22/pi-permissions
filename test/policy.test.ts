@@ -54,6 +54,52 @@ test("evaluates a call through its args rules", () => {
   assert.equal(evaluate({ command: "rm -rf /tmp/x" }, target).decision, "ask");
 });
 
+test("deny arg rules evaluate before earlier allow and ask rules", () => {
+  const mode = resolveMode(
+    {
+      custom: {
+        tools: {
+          bash: {
+            policy: "ask",
+            args: [
+              { path: "command", regex: /^echo unsafe/, policy: "ask" },
+              { path: "command", regex: /^echo /, policy: "allow" },
+              { path: "command", regex: /> \.env/, policy: "deny" },
+            ],
+          },
+        },
+      },
+    },
+    "custom",
+  );
+  const target = resolveCallPolicy("bash", mode, { order: [], definitions: {} }, {});
+  assert.equal(evaluate({ command: "echo safe > .env" }, target).decision, "deny");
+  assert.equal(evaluate({ command: "echo unsafe" }, target).decision, "ask");
+  assert.equal(evaluate({ command: "echo safe" }, target).decision, "allow");
+});
+
+test("deny guards evaluate before earlier ask guards", () => {
+  const mode = resolveMode(
+    {
+      custom: {
+        tools: {
+          bash: {
+            policy: "ask",
+            guards: [
+              { path: "command", regex: /\|\s*sh\b/, policy: "ask" },
+              { path: "command", regex: /curl/, policy: "deny" },
+            ],
+          },
+        },
+      },
+    },
+    "custom",
+  );
+  const target = resolveCallPolicy("bash", mode, { order: [], definitions: {} }, {});
+  assert.equal(evaluateGuards({ command: "cat x | sh && curl y" }, target)?.decision, "deny");
+  assert.equal(evaluateGuards({ command: "cat x | sh" }, target)?.decision, "ask");
+});
+
 test("evaluates guards against the original input only", () => {
   const mode = modeWith(bashPolicy);
   const target = resolveCallPolicy("bash", mode, { order: [], definitions: {} }, {});
@@ -73,7 +119,7 @@ test("a group claim supplies its own args and guards", () => {
   assert.equal(evaluateGuards({ command: "cat x | sh" }, target)?.decision, "ask");
 });
 
-test("mode inheritance merges args and guards with own rules first", () => {
+test("mode inheritance merges args and guards with denies first and own rules first otherwise", () => {
   const definitions: Record<string, ModeDefinition> = {
     base: {
       tools: {
@@ -92,7 +138,8 @@ test("mode inheritance merges args and guards with own rules first", () => {
   assert.equal(entry.args?.length, 2);
   assert.equal(entry.guards?.length, 2);
   assert.equal(entry.args?.[0].regex.source, "^git status$");
-  assert.equal(entry.guards?.[0].regex.source, "curl");
+  assert.equal(entry.guards?.[0].regex.source, "\\|\\s*sh\\b");
+  assert.equal(entry.guards?.[1].regex.source, "curl");
 });
 
 test("mergeModeDefinition lets a set top field win and falls back to the bottom", () => {

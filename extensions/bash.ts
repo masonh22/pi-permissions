@@ -4,7 +4,7 @@
  */
 
 import type { BashToolInput } from "@earendil-works/pi-coding-agent";
-import { forEachChild, parse, type ParsedScript, type SyntaxNode } from "unbash";
+import { forEachChild, parse, type Command, type ParsedScript, type SyntaxNode } from "unbash";
 import type { SplitResult, ToolCall } from "./policy.ts";
 
 /** One simple command of a bash command line. */
@@ -205,4 +205,101 @@ export function splitBashCall(call: ToolCall): SplitResult | undefined {
     };
   });
   return { calls };
+}
+
+/** Commands longer than this prompt with a prefix regex ending in ".*". */
+const MAX_ALWAYS_ALLOW_COMMAND_CHARS = 50;
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+interface SimpleCommand {
+  command: Command;
+  name: SyntaxNode;
+}
+
+function simpleCommand(text: string): SimpleCommand | undefined {
+  if (text.includes("\n") || text.includes("\r")) {
+    return undefined;
+  }
+  let script: ParsedScript;
+  try {
+    script = parse(text);
+  } catch {
+    return undefined;
+  }
+  if ((script.errors?.length ?? 0) > 0 || script.commands.length !== 1) {
+    return undefined;
+  }
+  const statement = script.commands[0];
+  const command = statement.command;
+  if (command.type !== "Command" || command.name === undefined) {
+    return undefined;
+  }
+  if (command.redirects.some((redirect) => redirect.type === "HereDoc")) {
+    return undefined;
+  }
+  return { command, name: command.name };
+}
+
+interface TokenBoundary {
+  pos: number;
+  end: number;
+}
+
+/**
+ * Build the default always-allow regex for one simple bash command.
+ * Commands up to the character limit match literally. Longer commands
+ * match the longest prefix of complete argument tokens that fits,
+ * followed by ".*". Returns undefined when no safe rule can be made.
+ */
+export function buildAlwaysAllowRegex(command: string): string | undefined {
+  const text = command.trim();
+  if (text === "") {
+    return undefined;
+  }
+  const simple = simpleCommand(text);
+  if (simple === undefined) {
+    return undefined;
+  }
+  const { command: node, name } = simple;
+
+  if (text.length <= MAX_ALWAYS_ALLOW_COMMAND_CHARS) {
+    return `^${escapeRegex(text)}$`;
+  }
+
+  const tokens: TokenBoundary[] = [
+    { pos: name.pos, end: name.end },
+    ...node.prefix.map((item) => ({ pos: item.pos, end: item.end })),
+    ...node.suffix.map((item) => ({ pos: item.pos, end: item.end })),
+  ]
+    .filter((token) => token.end > token.pos)
+    .sort((a, b) => a.pos - b.pos);
+
+  const nameIndex = tokens.findIndex(
+    (token) => token.pos === name.pos && token.end === name.end,
+  );
+  if (nameIndex === -1) {
+    return undefined;
+  }
+
+  let chosenIndex = -1;
+  for (let i = nameIndex; i < tokens.length; i++) {
+    if (tokens[i].end <= MAX_ALWAYS_ALLOW_COMMAND_CHARS) {
+      chosenIndex = i;
+    } else {
+      break;
+    }
+  }
+  if (chosenIndex === -1 || chosenIndex === tokens.length - 1) {
+    return undefined;
+  }
+
+  const nextPos = tokens[chosenIndex + 1].pos;
+  const prefix = text.slice(0, nextPos);
+  if (prefix.length === 0) {
+    return undefined;
+  }
+  return `^${escapeRegex(prefix)}.*`;
 }

@@ -47,6 +47,15 @@ export interface PolicyDecision {
   firedOn?: string;
 }
 
+/** Return a new list with deny rules first, preserving order within each group. */
+export function denyRulesFirst<T extends { policy: Decision }>(
+  rules: readonly T[],
+): T[] {
+  return [...rules].sort(
+    (a, b) => Number(b.policy === "deny") - Number(a.policy === "deny"),
+  );
+}
+
 /** One call paired with the policy decision made against it. */
 export interface GatedCall {
   call: ToolCall;
@@ -75,9 +84,9 @@ export interface GuardPolicy {
 export interface ToolPolicy {
   /** Fallback when no rule matches. */
   policy: Decision;
-  /** Argument matchers, tested in order before the tool-level policy. */
+  /** Argument matchers; deny rules run first, then the rest in order. */
   args?: ArgPolicy[];
-  /** Whole-call guards, tested against the original input before a split. */
+  /** Whole-call guards, tested before a split; deny guards run first. */
   guards?: GuardPolicy[];
 }
 
@@ -86,6 +95,8 @@ export interface ResolvedPolicy {
   entry: ToolPolicy;
   /** Which rule selected this entry. */
   rule: string;
+  /** Name of the group that claimed the tool, when a group supplied this policy. */
+  group?: string;
 }
 
 /** Fully resolved policy for one mode. Tools are keyed by tool name. */
@@ -239,11 +250,12 @@ function resolveGroupPolicy(
       ...(group.guards === undefined ? {} : { guards: group.guards }),
     },
     rule: toolName,
+    group: name,
   };
 }
 
 /** Resolve the policy a mode applies to a tool. */
-function resolveModePolicy(toolName: string, config: PolicyConfig): ResolvedPolicy | undefined {
+export function resolveModePolicy(toolName: string, config: PolicyConfig): ResolvedPolicy | undefined {
   const exact = config.tools[toolName];
   if (exact) {
     return { entry: exact, rule: toolName };
@@ -362,8 +374,8 @@ export function evaluateGuards(
  * documents the merge rule.
  */
 function mergeToolPolicy(top: ToolPolicy, bottom: ToolPolicy | undefined): ToolPolicy {
-  const args = [...(top.args ?? []), ...(bottom?.args ?? [])];
-  const guards = [...(top.guards ?? []), ...(bottom?.guards ?? [])];
+  const args = denyRulesFirst([...(top.args ?? []), ...(bottom?.args ?? [])]);
+  const guards = denyRulesFirst([...(top.guards ?? []), ...(bottom?.guards ?? [])]);
   return {
     policy: top.policy,
     ...(args.length > 0 ? { args } : {}),
@@ -417,10 +429,10 @@ export function mergeModeDefinition(
  * entries are merged per tool name:
  * - a tool only one side mentions is used as-is;
  * - a tool both sides mention keeps the mode's tool-level policy, and
- *   concatenates args and guards with the mode's own rules first. Rules
- *   are first-match-wins at evaluation time, so an own rule shadows an
- *   inherited rule that matches the same input. Rules cannot be
- *   removed, only shadowed.
+ *   concatenates args and guards with the mode's own rules first. Deny
+ *   rules are evaluated first, so an own ask or allow rule shadows an
+ *   inherited ask or allow rule that matches the same input, but not an
+ *   inherited deny rule. Rules cannot be removed, only shadowed.
  *
  * Wildcard entries (keys containing "*") are kept in a separate
  * ordered list, the mode's own entries before its base's, so an own
@@ -452,7 +464,11 @@ export function resolveMode(
   const ownWildcards: WildcardToolPolicy[] = [];
   for (const [tool, own] of Object.entries(definition.tools ?? {})) {
     if (tool.includes("*")) {
-      ownWildcards.push({ pattern: tool, regex: toolPatternRegex(tool), policy: own });
+      ownWildcards.push({
+        pattern: tool,
+        regex: toolPatternRegex(tool),
+        policy: mergeToolPolicy(own, undefined),
+      });
       continue;
     }
     tools[tool] = mergeToolPolicy(own, base.tools[tool]);

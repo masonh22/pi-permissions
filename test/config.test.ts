@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { loadPermissionsConfig } from "../extensions/config.ts";
+import { loadPermissionsConfig, writeAlwaysAllowRule } from "../extensions/config.ts";
 import { DEFAULT_MODE_DEFINITIONS } from "../extensions/defaults.ts";
 
 function bashArg(regex: string, policy: "allow" | "deny" | "ask") {
@@ -117,7 +117,8 @@ test("a file mode that names itself in base inherits the built-in mode", () => {
     ({ config, errors }) => {
       assert.deepEqual(errors, []);
       const bash = config.modes.resolved.read.tools.bash;
-      assert.equal(bash.args?.[0].regex.source, "^npm test");
+      const firstNonDeny = bash.args!.findIndex((rule) => rule.policy !== "deny");
+      assert.equal(bash.args![firstNonDeny].regex.source, "^npm test");
       assert.equal(bash.args?.length, builtInReadBash.args!.length + 1);
       assert.deepEqual(
         bash.guards?.map((rule) => rule.regex.source),
@@ -125,7 +126,8 @@ test("a file mode that names itself in base inherits the built-in mode", () => {
       );
       // The built-in "write" bases on "read", so it sees the file's rules too.
       const writeBash = config.modes.resolved.write.tools.bash;
-      assert.equal(writeBash.args?.[0].regex.source, "^npm test");
+      const writeFirstNonDeny = writeBash.args!.findIndex((rule) => rule.policy !== "deny");
+      assert.equal(writeBash.args![writeFirstNonDeny].regex.source, "^npm test");
       assert.equal(writeBash.args?.length, builtInReadBash.args!.length + 1);
     },
   );
@@ -230,8 +232,9 @@ test("a project mode that names itself inherits the agent file's mode", () => {
     ({ config, errors }) => {
       assert.deepEqual(errors, []);
       const bash = config.modes.resolved.audit.tools.bash;
-      assert.equal(bash.args?.[0].regex.source, "^npm test");
-      assert.equal(bash.args?.[1].regex.source, "^git ");
+      const firstNonDeny = bash.args!.findIndex((rule) => rule.policy !== "deny");
+      assert.equal(bash.args![firstNonDeny].regex.source, "^npm test");
+      assert.equal(bash.args![firstNonDeny + 1].regex.source, "^git ");
     },
     {
       modes: {
@@ -285,4 +288,78 @@ test("rejects an allow guard", () => {
       assert.ok(errors.some((error) => error.includes("guards can only use")));
     },
   );
+});
+
+test("creates the project file and inherits the active mode", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-rule-test-"));
+  const file = path.join(dir, ".pi", "permissions.json");
+  try {
+    const result = writeAlwaysAllowRule(file, "read", "bash", "ask", "^npm test$");
+    assert.deepEqual(result, { ok: true });
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(parsed, {
+      modes: {
+        read: {
+          base: "read",
+          tools: {
+            bash: {
+              policy: "ask",
+              args: [{ path: "command", regex: "^npm test$", policy: "allow" }],
+            },
+          },
+        },
+      },
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prepends an always-allow rule to an existing project mode entry", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-rule-test-"));
+  const file = path.join(dir, ".pi", "permissions.json");
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        mode: "read",
+        modes: {
+          read: {
+            tools: {
+              bash: {
+                policy: "ask",
+                args: [{ path: "command", regex: "^git ", policy: "allow" }],
+              },
+            },
+          },
+        },
+      }),
+    );
+    const result = writeAlwaysAllowRule(file, "read", "bash", "ask", "^npm test$");
+    assert.deepEqual(result, { ok: true });
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(parsed.mode, "read");
+    assert.equal(parsed.modes.read.base, undefined);
+    assert.deepEqual(
+      parsed.modes.read.tools.bash.args.map((rule: { regex: string }) => rule.regex),
+      ["^npm test$", "^git "],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("does not overwrite an invalid project file with a new rule", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-rule-test-"));
+  const file = path.join(dir, ".pi", "permissions.json");
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{broken");
+    const result = writeAlwaysAllowRule(file, "read", "bash", "ask", "^npm test$");
+    assert.equal(result.ok, false);
+    assert.equal(fs.readFileSync(file, "utf8"), "{broken");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
