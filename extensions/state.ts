@@ -170,7 +170,7 @@ export function createPermissionsState(): PermissionsState {
     cleanupSession();
     currentCtx = ctx;
 
-    const loaded = loadPermissionsConfig();
+    const loaded = loadPermissionsConfig(ctx.cwd);
     config = loaded.config;
     for (const error of loaded.errors) {
       ctx.ui.notify(`permissions: ${error}`, "warning");

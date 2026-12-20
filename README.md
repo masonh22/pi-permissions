@@ -5,13 +5,19 @@ call, asks the user, or denies it.
 
 ## Configuration
 
-Rules live in `<agent-dir>/permissions.json`, where `<agent-dir>` is pi's agent
-directory (`$PI_CODING_AGENT_DIR`, or `~/.config/pi/agent` when unset). The
-built-in modes in `extensions/defaults.ts` are always defined. A file mode that
-repeats a built-in name shadows the built-in mode of that name, and inherits
-from it when its `base` names the mode itself (see Modes below). A missing file
-uses the built-in modes alone. Invalid entries are reported and dropped; the
-rest of the file still applies.
+Rules live in two files:
+
+- `<agent-dir>/permissions.json`, where `<agent-dir>` is pi's agent directory
+  (`$PI_CODING_AGENT_DIR`, or `~/.pi/agent` when unset).
+- `<cwd>/.pi/permissions.json`, the project file, in the same place pi reads a
+  project's `settings.json` and `mcp.json`.
+
+The built-in modes in `extensions/defaults.ts` are always defined. The agent
+file layers over them, and the project file layers over the result. A mode
+that repeats a name below it shadows that mode, or inherits from it when its
+`base` names the mode itself (see Modes). The later file that sets `mode`
+picks the initial mode. `groups` replaces the groups below it whole when
+present, and is kept when absent. Invalid entries are reported and dropped.
 
 ```json
 {
@@ -65,11 +71,12 @@ mode replace the base's, except `args` and `guards`, which are concatenated
 with the mode's own rules first. A `hidden` mode is left out of the shift+tab
 cycle but can still be selected by name.
 
-A file mode whose `base` names the mode itself inherits the built-in mode of
-that name. The two definitions merge: fields the file's mode leaves unset
-keep the built-in mode's values, and tool entries merge per tool name the
-same way `base` merges them, with the file's `args` and `guards` first. The
-merged mode then continues from the built-in mode's own base, if it has one.
+A file mode whose `base` names the mode itself inherits the mode of that name
+below it (the built-in mode, or the agent file's mode for a project entry).
+The two definitions merge: fields the file's mode leaves unset keep the lower
+mode's values, and tool entries merge per tool name the same way `base` merges
+them, with the file's `args` and `guards` first. The merged mode then continues
+from the lower mode's own base, if it has one.
 
 ```json
 {
@@ -94,15 +101,14 @@ Here `read` keeps the built-in tool entries and bash rules, and its
 `npm test` rule is tested before the built-in bash rules. `strict-read` is a
 new mode, so it starts from an empty definition.
 
-A file mode that repeats a built-in name without naming itself in `base`
-replaces the built-in mode outright. Naming the mode itself in `base` when no
-built-in mode of that name exists is an error; the definition is dropped.
+A file mode that repeats a name below it without naming itself in `base`
+replaces that mode outright. Naming the mode itself in `base` when no mode of
+that name exists below is an error; the definition is dropped.
 
-File mode names come before built-in names, in the file's own order, so the
-file's first mode is the one a session starts in when the file sets no
-`mode`. A built-in mode that bases on a shadowed name sees the file's
-definition: the built-in `write` bases on `read`, so a file `read` that
-inherits its built-in adds its rules to `write` as well.
+Mode order is project, then agent, then built-in; the first mode starts a
+session when no file sets `mode`. A built-in mode that bases on a shadowed
+name sees the file's definition: the built-in `write` bases on `read`, so a
+file `read` that inherits its built-in adds its rules to `write` as well.
 
 ### Tool rules
 
@@ -174,10 +180,7 @@ Approval prompts include the session name when one is set.
 
 ## Built-in modes
 
-These modes are always defined: the loader layers the file's modes over them,
-and uses them alone when the file is missing or names no usable mode. A file
-mode of the same name replaces the built-in one, or inherits from it when
-its `base` names the mode itself.
+These modes are always defined, below both config files.
 
 - `read` asks by default. It allows `read`, `grep`, `find`, `ls`, `tool_search`,
   and `codemode`; it asks for `bash` and `powershell`, with arg rules that

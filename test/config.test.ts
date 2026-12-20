@@ -15,13 +15,20 @@ const builtInReadBash = DEFAULT_MODE_DEFINITIONS.read.tools!.bash;
 function withConfig(
   config: unknown,
   run: (loaded: ReturnType<typeof loadPermissionsConfig>) => void,
+  projectConfig?: unknown,
 ): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permissions-test-"));
+  const cwd = path.join(dir, "project");
+  fs.mkdirSync(cwd);
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   fs.writeFileSync(path.join(dir, "permissions.json"), JSON.stringify(config));
+  if (projectConfig !== undefined) {
+    fs.mkdirSync(path.join(cwd, ".pi"));
+    fs.writeFileSync(path.join(cwd, ".pi", "permissions.json"), JSON.stringify(projectConfig));
+  }
   try {
-    run(loadPermissionsConfig());
+    run(loadPermissionsConfig(cwd));
   } finally {
     if (previous === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
@@ -165,6 +172,98 @@ test("a file whose modes are all unusable falls back to the built-in modes", () 
       assert.deepEqual(config.modes.order, ["read", "write", "full"]);
       assert.equal(config.mode, "read");
     },
+  );
+});
+
+test("a project mode layers over the agent file's modes", () => {
+  withConfig(
+    {
+      mode: "audit",
+      modes: {
+        audit: { base: "read", default: "deny" },
+      },
+    },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(config.modes.order, ["audit", "read", "write", "full"]);
+      assert.equal(config.mode, "audit");
+      assert.equal(config.modes.resolved.audit.default, "deny");
+      assert.equal(config.modes.resolved.audit.tools.bash.policy, "allow");
+    },
+    {
+      modes: {
+        audit: { base: "audit", tools: { bash: { policy: "allow" } } },
+      },
+    },
+  );
+});
+
+test("the project file picks the initial mode and layers its own modes", () => {
+  withConfig(
+    { modes: { audit: { base: "read", default: "deny" } } },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      assert.equal(config.mode, "project");
+      assert.equal(config.modes.resolved.project.tools.bash.policy, "allow");
+      assert.equal(config.modes.resolved.audit.default, "deny");
+      assert.deepEqual(config.modes.order, ["project", "audit", "read", "write", "full"]);
+    },
+    {
+      mode: "project",
+      modes: {
+        project: { base: "read", tools: { bash: { policy: "allow" } } },
+      },
+    },
+  );
+});
+
+test("a project mode that names itself inherits the agent file's mode", () => {
+  withConfig(
+    {
+      modes: {
+        audit: {
+          base: "read",
+          tools: { bash: { policy: "ask", args: [bashArg("^git ", "allow")] } },
+        },
+      },
+    },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      const bash = config.modes.resolved.audit.tools.bash;
+      assert.equal(bash.args?.[0].regex.source, "^npm test");
+      assert.equal(bash.args?.[1].regex.source, "^git ");
+    },
+    {
+      modes: {
+        audit: {
+          base: "audit",
+          tools: { bash: { policy: "ask", args: [bashArg("^npm test", "allow")] } },
+        },
+      },
+    },
+  );
+});
+
+test("a project file with groups replaces the agent file's groups", () => {
+  withConfig(
+    { groups: { shell: { tools: ["bash"], default: "ask" } } },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(config.groups.order, ["notes"]);
+      assert.ok(config.groups.definitions.notes);
+    },
+    { groups: { notes: { tools: ["mcp__notion__*"], default: "read" } } },
+  );
+});
+
+test("a project file without groups keeps the agent file's groups", () => {
+  withConfig(
+    { groups: { shell: { tools: ["bash"], default: "ask" } } },
+    ({ config, errors }) => {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(config.groups.order, ["shell"]);
+    },
+    { modes: { audit: { base: "read" } } },
   );
 });
 

@@ -1,14 +1,14 @@
 /**
- * Config loading and validation for <agent-dir>/permissions.json.
- * See README.md for the file format. The built-in modes in defaults.ts
- * are always defined, and the file's modes layer over them; see
- * layerModeDefinitions. Invalid entries are reported and dropped.
+ * Config loading and validation for permissions.json. Loads the
+ * agent file and the project file (<cwd>/.pi/permissions.json); see
+ * README.md for the format and layerModeDefinitions for how the
+ * layers merge. Invalid entries are reported and dropped.
  */
 
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DEFAULT_CONFIG, DEFAULT_MODE_DEFINITIONS } from "./defaults.ts";
+import { DEFAULT_MODE_DEFINITIONS } from "./defaults.ts";
 import {
   EMPTY_GROUPS,
   GROUP_LEVELS,
@@ -31,6 +31,10 @@ const DECISIONS: readonly Decision[] = ["allow", "ask", "deny"];
 
 export function permissionsConfigPath(): string {
   return path.join(getAgentDir(), "permissions.json");
+}
+
+export function projectPermissionsConfigPath(cwd: string): string {
+  return path.join(cwd, CONFIG_DIR_NAME, "permissions.json");
 }
 
 function parseDecision(value: unknown, errors: string[], where: string): Decision | undefined {
@@ -204,8 +208,8 @@ function parseToolPatterns(value: unknown, errors: string[], where: string): Too
   return parsed;
 }
 
-function parseGroupDefinition(name: string, value: unknown, errors: string[]): GroupDefinition | undefined {
-  const where = `permissions.json: groups["${name}"]`;
+function parseGroupDefinition(name: string, value: unknown, errors: string[], label: string): GroupDefinition | undefined {
+  const where = `${label}: groups["${name}"]`;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
@@ -262,18 +266,18 @@ function parseGroupDefinition(name: string, value: unknown, errors: string[]): G
   return definition;
 }
 
-function parseGroups(value: unknown, errors: string[]): GroupsConfig {
+function parseGroups(value: unknown, errors: string[], label: string): GroupsConfig {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    errors.push('permissions.json: "groups" must be an object keyed by group name');
+    errors.push(`${label}: "groups" must be an object keyed by group name`);
     return EMPTY_GROUPS;
   }
   const groups: GroupsConfig = { order: [], definitions: {} };
   for (const [name, groupValue] of Object.entries(value)) {
     if (name === "") {
-      errors.push("permissions.json: group names must be non-empty");
+      errors.push(`${label}: group names must be non-empty`);
       continue;
     }
-    const definition = parseGroupDefinition(name, groupValue, errors);
+    const definition = parseGroupDefinition(name, groupValue, errors, label);
     if (definition) {
       groups.order.push(name);
       groups.definitions[name] = definition;
@@ -282,8 +286,8 @@ function parseGroups(value: unknown, errors: string[]): GroupsConfig {
   return groups;
 }
 
-function parseModeDefinition(name: string, value: unknown, errors: string[]): ModeDefinition | undefined {
-  const where = whereMode(name);
+function parseModeDefinition(name: string, value: unknown, errors: string[], label: string): ModeDefinition | undefined {
+  const where = whereMode(name, label);
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     errors.push(`${where}: must be an object`);
     return undefined;
@@ -329,42 +333,37 @@ function parseModeDefinition(name: string, value: unknown, errors: string[]): Mo
 }
 
 /**
- * Lay the file's mode definitions over the built-in definitions.
- *
- * A file mode whose "base" names itself inherits the built-in mode of
- * the same name: the two merge with mergeModeDefinition. Naming itself
- * with no built-in mode of that name is an error, and the definition
- * is dropped. Any other file mode replaces the built-in mode of the
- * same name.
- *
- * File mode names come first, in file order, then built-in names the
- * file does not define, so the file's first mode is the initial mode
- * when the file sets no "mode".
+ * Lay file definitions over the definitions below them. A definition
+ * whose "base" names itself merges over the definition below of the
+ * same name; naming itself with no definition below is an error and
+ * drops it. Any other definition replaces the one below of the same
+ * name. File names come first, in file order.
  */
 function layerModeDefinitions(
-  builtIn: Record<string, ModeDefinition>,
+  below: Record<string, ModeDefinition>,
   file: Record<string, ModeDefinition>,
   errors: string[],
+  label: string,
 ): Record<string, ModeDefinition> {
   const layered: Record<string, ModeDefinition> = {};
   for (const [name, definition] of Object.entries(file)) {
     if (definition.base === name) {
-      const below = builtIn[name];
-      if (below === undefined) {
+      const lower = below[name];
+      if (lower === undefined) {
         errors.push(
-          `${whereMode(name)}: "base" names itself, but no built-in mode "${name}" exists to inherit from`,
+          `${whereMode(name, label)}: "base" names itself, but no mode "${name}" exists below it to inherit from`,
         );
       } else {
         // Strip the self-reference so the merged mode keeps the
-        // built-in mode's base as its own.
+        // lower definition's base.
         const { base: _self, ...own } = definition;
-        layered[name] = mergeModeDefinition(own, below);
+        layered[name] = mergeModeDefinition(own, lower);
       }
       continue;
     }
     layered[name] = definition;
   }
-  for (const [name, definition] of Object.entries(builtIn)) {
+  for (const [name, definition] of Object.entries(below)) {
     if (layered[name] === undefined) {
       layered[name] = definition;
     }
@@ -372,19 +371,24 @@ function layerModeDefinitions(
   return layered;
 }
 
-function whereMode(name: string): string {
-  return `permissions.json: modes["${name}"]`;
+function whereMode(name: string, label: string): string {
+  return `${label}: modes["${name}"]`;
 }
 
-export function loadPermissionsConfig(): { config: PermissionsConfig; errors: string[] } {
-  const file = permissionsConfigPath();
+/** One parsed permissions.json, before any layering. */
+interface ParsedFile {
+  mode?: string;
+  groups?: GroupsConfig;
+  definitions: Record<string, ModeDefinition>;
+}
 
+/** Parse one permissions.json; undefined when the file is missing, unreadable, or unparseable. */
+function parsePermissionsFile(file: string, label: string, errors: string[]): ParsedFile | undefined {
   let raw: string;
   try {
     raw = fs.readFileSync(file, "utf8");
   } catch {
-    // Missing or unreadable file: fall back to the built-in modes.
-    return { config: DEFAULT_CONFIG, errors: [] };
+    return undefined;
   }
 
   let parsed: unknown;
@@ -392,55 +396,79 @@ export function loadPermissionsConfig(): { config: PermissionsConfig; errors: st
     parsed = JSON.parse(raw);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { config: DEFAULT_CONFIG, errors: [`permissions.json: invalid JSON (${message})`] };
+    errors.push(`${label}: invalid JSON (${message})`);
+    return undefined;
   }
 
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { config: DEFAULT_CONFIG, errors: ["permissions.json: top level must be an object"] };
+    errors.push(`${label}: top level must be an object`);
+    return undefined;
   }
   const root = parsed as Record<string, unknown>;
 
-  const errors: string[] = [];
+  const groups = root.groups === undefined ? undefined : parseGroups(root.groups, errors, label);
 
-  const groups = root.groups === undefined ? EMPTY_GROUPS : parseGroups(root.groups, errors);
-
-  if (typeof root.modes !== "object" || root.modes === null || Array.isArray(root.modes)) {
-    errors.push('permissions.json: "modes" must be an object keyed by mode name');
-    return { config: DEFAULT_CONFIG, errors };
+  let hasModes = false;
+  const modes: Record<string, unknown> = {};
+  if (root.modes !== undefined) {
+    if (typeof root.modes !== "object" || root.modes === null || Array.isArray(root.modes)) {
+      errors.push(`${label}: "modes" must be an object keyed by mode name`);
+    } else {
+      hasModes = true;
+      Object.assign(modes, root.modes);
+    }
   }
   if (root.default !== undefined || root.tools !== undefined) {
-    errors.push('permissions.json: top-level "default"/"tools" do nothing; set them inside a mode');
+    errors.push(`${label}: top-level "default"/"tools" do nothing; set them inside a mode`);
   }
 
   let mode: string | undefined;
   if (root.mode !== undefined) {
     if (typeof root.mode !== "string" || root.mode === "") {
-      errors.push('permissions.json: "mode" must be a non-empty string naming a mode');
+      errors.push(`${label}: "mode" must be a non-empty string naming a mode`);
     } else {
       mode = root.mode;
     }
   }
 
   const definitions: Record<string, ModeDefinition> = {};
-  for (const [name, value] of Object.entries(root.modes)) {
+  for (const [name, value] of Object.entries(modes)) {
     if (name === "") {
-      errors.push("permissions.json: mode names must be non-empty");
+      errors.push(`${label}: mode names must be non-empty`);
       continue;
     }
-    const definition = parseModeDefinition(name, value, errors);
+    const definition = parseModeDefinition(name, value, errors, label);
     if (definition) {
       definitions[name] = definition;
     }
   }
-  if (Object.keys(definitions).length === 0) {
-    errors.push("permissions.json: no usable modes; using built-in modes");
+  if (hasModes && Object.keys(definitions).length === 0) {
+    errors.push(`${label}: no usable modes; using the modes below this file`);
   }
+  return { mode, groups, definitions };
+}
+
+/**
+ * Load both files and merge them. The project file loads without a
+ * separate trust check: loading a project extension already required
+ * the project's trust.
+ */
+export function loadPermissionsConfig(cwd: string = process.cwd()): { config: PermissionsConfig; errors: string[] } {
+  const errors: string[] = [];
+  const agentLabel = "agent permissions.json";
+  const projectLabel = ".pi/permissions.json";
+
+  const agent = parsePermissionsFile(permissionsConfigPath(), agentLabel, errors);
+  const project = parsePermissionsFile(projectPermissionsConfigPath(cwd), projectLabel, errors);
+
+  const groups = project?.groups ?? agent?.groups ?? EMPTY_GROUPS;
+  const mode = project?.mode ?? agent?.mode;
+
+  let definitions = layerModeDefinitions(DEFAULT_MODE_DEFINITIONS, agent?.definitions ?? {}, errors, agentLabel);
+  definitions = layerModeDefinitions(definitions, project?.definitions ?? {}, errors, projectLabel);
+
   // The layered definitions always contain the built-in modes, which
   // always resolve, so buildModesConfig cannot throw here.
-  const modeConfig = buildModesConfig(
-    layerModeDefinitions(DEFAULT_MODE_DEFINITIONS, definitions, errors),
-    mode,
-    errors,
-  );
+  const modeConfig = buildModesConfig(definitions, mode, errors);
   return { config: { ...modeConfig, groups }, errors };
 }
